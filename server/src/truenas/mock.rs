@@ -368,6 +368,9 @@ fn not_authenticated() -> Reply {
     )
 }
 
+/// The boot id the fake NAS gives.
+pub const BOOT_ID: &str = "4b7e1f6c-0a5d-4e8e-9c1b-2f3a4d5e6f70";
+
 pub fn fake_nas() -> (
     Arc<Mutex<Nas>>,
     impl Fn(usize, &str, &Value) -> Reply + Send + Sync,
@@ -418,6 +421,8 @@ pub fn fake_nas() -> (
                     Reply::Result(json!({"response_type": "OTP_REQUIRED", "username": "otp"}))
                 }
             }
+            // Needs no login, as on TrueNAS.
+            "system.boot_id" => Reply::Result(json!(BOOT_ID)),
             _ if !nas.authed.contains(&conn) => not_authenticated(),
             "auth.generate_token" => {
                 let t = format!("tok-{}", nas.tokens.len() + 1);

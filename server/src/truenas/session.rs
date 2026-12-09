@@ -61,15 +61,31 @@ impl Endpoint {
     }
 
     /// Whether the NAS answers: opens a socket (TCP, pinned TLS, WebSocket upgrade) within
-    /// `timeout`, without logging in, and closes it. The upgrade only succeeds once the
-    /// middleware serves the API, so `Up` means a login can work again (after a restart).
+    /// `timeout`, without logging in, asks its boot id (`system.boot_id` needs no login) and
+    /// closes it. The upgrade only succeeds once the middleware serves the API, so `Up` means a
+    /// login can work again (after a restart); a new boot id proves the NAS restarted.
     pub async fn probe(&self, timeout: Duration) -> Reach {
+        let deadline = Instant::now() + timeout;
         let opts = Options {
             connect_timeout: timeout,
             ..Options::default()
         };
         match Client::connect(&self.url, self.tls.clone(), opts).await {
-            Ok(_) => Reach::Up,
+            Ok((client, _)) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let boot = match client
+                    .call_with_timeout("system.boot_id", json!([]), Some(left))
+                    .await
+                {
+                    Ok(Value::String(id)) => BootId::new(&id),
+                    Ok(_) => None,
+                    Err(e) => {
+                        tracing::debug!("NAS boot id unknown: {e}");
+                        None
+                    }
+                };
+                Reach::Up { boot }
+            }
             // Not logged here: the caller probes often and logs a change only.
             Err(Error::CertMismatch { got }) => Reach::CertMismatch { got },
             Err(e) => {
@@ -80,10 +96,53 @@ impl Endpoint {
     }
 }
 
+/// The id TrueNAS gives each boot of the NAS (`system.boot_id`, a UUID): it changes when the
+/// NAS restarts. Kept inline so [`Reach`] stays `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BootId {
+    len: u8,
+    bytes: [u8; BootId::MAX],
+}
+
+impl BootId {
+    const MAX: usize = 64;
+
+    /// `None` unless `id` is 1 to 64 ASCII letters, digits or dashes: the web app shows nothing
+    /// of it, but it goes into a JSON answer and the browser's storage.
+    pub fn new(id: &str) -> Option<Self> {
+        let ok = !id.is_empty()
+            && id.len() <= Self::MAX
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !ok {
+            return None;
+        }
+        let mut bytes = [0; Self::MAX];
+        bytes[..id.len()].copy_from_slice(id.as_bytes());
+        Some(Self {
+            len: u8::try_from(id.len()).ok()?,
+            bytes,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Only ASCII is ever stored.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for BootId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("BootId").field(&self.as_str()).finish()
+    }
+}
+
 /// Outcome of [`Endpoint::probe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    Up,
+    /// The NAS answers; `boot` is its boot id when it gave one.
+    Up {
+        boot: Option<BootId>,
+    },
     Down,
     /// The NAS presents another certificate than the pinned one: `got` is its fingerprint.
     CertMismatch {
@@ -95,7 +154,7 @@ impl Reach {
     /// As the web app names it: `up`, `down` or `cert_mismatch`.
     pub fn as_str(self) -> &'static str {
         match self {
-            Reach::Up => "up",
+            Reach::Up { .. } => "up",
             Reach::Down => "down",
             Reach::CertMismatch { .. } => "cert_mismatch",
         }

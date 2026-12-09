@@ -399,7 +399,10 @@ impl Bridge {
             ));
         }
         let job = self.allow.job(&method);
-        let params = match job.or_else(|| self.allow.action(&method)) {
+        let params = match job
+            .or_else(|| self.allow.action(&method))
+            .or_else(|| self.allow.checked_read(&method))
+        {
             Some(check) => match check(&params) {
                 Some(params) => params,
                 None => {

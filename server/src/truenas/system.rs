@@ -21,11 +21,38 @@ pub fn power_param(params: &Value) -> Option<Value> {
     Some(json!([REASON, {"delay": null}]))
 }
 
+/// Jobs that take the NAS down, or that restart it once done (`update.run` with `reboot`).
+const POWER_JOBS: [&str; 3] = ["system.reboot", "system.shutdown", "update.run"];
+
+/// The params of `core.get_jobs` for the restart wait: the browser sends `[]`; rebuilt to the
+/// last power jobs of this boot (jobs live in memory, so a restart forgets them), with only
+/// their method and state. A FULL_ADMIN sees every job; another user only those of their own
+/// NAS session. Docs: <https://api.truenas.com/v25.10/api_methods_core.get_jobs.html>.
+pub fn power_jobs_param(params: &Value) -> Option<Value> {
+    if !params.as_array()?.is_empty() {
+        return None;
+    }
+    Some(json!([
+        [["method", "in", POWER_JOBS]],
+        {"select": ["method", "state"], "order_by": ["-id"], "limit": 10}
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn power_jobs_query_is_fixed() {
+        let rebuilt = power_jobs_param(&json!([])).unwrap();
+        assert_eq!(rebuilt[0], json!([["method", "in", POWER_JOBS]]));
+        assert_eq!(rebuilt[1]["select"], json!(["method", "state"]));
+        for bad in [json!([[]]), json!([{"select": ["arguments"]}]), json!({})] {
+            assert_eq!(power_jobs_param(&bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn empty_params_are_rebuilt() {

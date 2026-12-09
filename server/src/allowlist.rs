@@ -148,6 +148,14 @@ const ACTIONS: &[(&str, ActionCheck)] = &[
     ),
 ];
 
+/// Reads whose params the server rebuilds: the browser never chooses what they return.
+const CHECKED_READS: &[(&str, ActionCheck)] = &[
+    // Restart wait: are a restart, shutdown or update-with-restart job under way on this boot
+    // (any user; only a FULL_ADMIN sees others' jobs). Params `[]`; rebuilt to a fixed query
+    // of their method and state by `truenas::system::power_jobs_param`.
+    ("core.get_jobs", crate::truenas::system::power_jobs_param),
+];
+
 /// Exact-name lists of the methods and events the bridge forwards. No prefixes, no wildcards.
 #[derive(Debug, Clone, Copy)]
 pub struct Allowlist {
@@ -156,6 +164,7 @@ pub struct Allowlist {
     param_events: &'static [ParamEvent],
     jobs: &'static [(&'static str, ActionCheck)],
     actions: &'static [(&'static str, ActionCheck)],
+    reads: &'static [(&'static str, ActionCheck)],
 }
 
 impl Allowlist {
@@ -168,6 +177,7 @@ impl Allowlist {
             param_events: &[],
             jobs: &[],
             actions: &[],
+            reads: &[],
         }
     }
 
@@ -184,6 +194,11 @@ impl Allowlist {
     /// The params check of `method` when it is an allowed action that is a plain call.
     pub fn action(&self, method: &str) -> Option<ActionCheck> {
         find(self.actions, method)
+    }
+
+    /// The params check of `method` when it is an allowed read whose params are rebuilt.
+    pub fn checked_read(&self, method: &str) -> Option<ActionCheck> {
+        find(self.reads, method)
     }
 
     /// Where and how to follow `topic` when the browser may: the topic itself for a listed
@@ -218,6 +233,7 @@ impl Default for Allowlist {
             param_events: PARAM_EVENTS,
             jobs: JOB_METHODS,
             actions: ACTIONS,
+            reads: CHECKED_READS,
         }
     }
 }
@@ -281,6 +297,19 @@ mod tests {
             );
         }
         assert!(!a.method("system.reboot") && !a.method("system.shutdown"));
+        assert!(a.checked_read("core.get_jobs").is_some() && !a.method("core.get_jobs"));
+        for near in [
+            "core",
+            "core.get_jobs.",
+            "core.job_abort",
+            "core.subscribe",
+            "core.call",
+        ] {
+            assert!(
+                a.checked_read(near).is_none() && a.action(near).is_none() && !a.method(near),
+                "{near:?}"
+            );
+        }
         assert!(a.event("alert").is_none());
         assert!(a.event("reporting.realtime:{\"interval\": 2}").is_none());
         assert!(!a.method(""));

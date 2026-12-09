@@ -208,7 +208,7 @@ fn reach_note(before: Option<Reach>, now: Reach) -> Option<ReachNote> {
     match (before, now) {
         (Some(Reach::CertMismatch { got: old }), Reach::CertMismatch { got }) if old == got => None,
         (_, Reach::CertMismatch { got }) => Some(ReachNote::Mismatch(got)),
-        (Some(Reach::CertMismatch { .. }), Reach::Up) => Some(ReachNote::Matches),
+        (Some(Reach::CertMismatch { .. }), Reach::Up { .. }) => Some(ReachNote::Matches),
         _ => None,
     }
 }
@@ -353,14 +353,15 @@ pub struct OtpForm {
 }
 
 /// `GET /api/nas`: whether the NAS answers (`{"nas": "up" | "down" | "cert_mismatch"}`), for
-/// the page waiting for a restart. No session needed: a restart ends it.
+/// the page waiting for a restart, with the NAS boot id (`"boot"`) when it gave one: a new one
+/// proves the NAS restarted. No session needed: a restart ends it.
 pub async fn reachability(State(login): State<Login>) -> Result<Response, LoginError> {
     let reach = login.reach().await?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "nas": reach.as_str() })),
-    )
-        .into_response())
+    let body = match reach {
+        Reach::Up { boot: Some(boot) } => json!({ "nas": reach.as_str(), "boot": boot.as_str() }),
+        _ => json!({ "nas": reach.as_str() }),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 /// Logs in with a user name and password.
@@ -496,7 +497,7 @@ mod tests {
     use crate::AppState;
     use crate::sessions::{COOKIE, StoreOptions};
     use crate::test_client::{HttpReply as Reply, http as send};
-    use crate::truenas::mock::{Mock, fake_nas};
+    use crate::truenas::mock::{BOOT_ID, Mock, fake_nas};
 
     const CLIENT: &str = "192.0.2.1:50000";
 
@@ -844,14 +845,27 @@ mod tests {
         let (a, b) = tokio::join!(probe(&h.state), probe(&h.state));
         for r in [&a, &b] {
             assert_eq!(r.status, StatusCode::OK);
-            assert_eq!(r.body, json!({ "nas": "up" }));
+            assert_eq!(r.body, json!({ "nas": "up", "boot": BOOT_ID }));
         }
         let again = probe(&h.state).await;
         assert_eq!(again.body["nas"], "up");
         // Concurrent and back-to-back calls reuse one probe.
         assert_eq!(h.mock.conns(), 1);
-        // No login happened: the probe only opens the socket.
-        assert!(h.mock.calls().is_empty());
+        // No login happened: the probe only asks the boot id, which needs none.
+        let methods: Vec<_> = h.mock.requests().into_iter().map(|c| c.method).collect();
+        assert_eq!(methods, ["system.boot_id"]);
+    }
+
+    #[tokio::test]
+    async fn api_nas_says_up_without_a_boot_id_the_nas_does_not_give() {
+        let mock = Mock::start(|method, _| match method {
+            "system.boot_id" => crate::truenas::mock::Reply::Result(json!("not a boot id!")),
+            _ => crate::truenas::mock::Reply::Ignore,
+        })
+        .await;
+        let ep = Endpoint::new(mock.url.clone(), None).unwrap();
+        let r = probe(&state_for(Some(ep))).await;
+        assert_eq!(r.body, json!({ "nas": "up" }));
     }
 
     #[tokio::test]
@@ -889,15 +903,16 @@ mod tests {
         };
         let note_a = Some(ReachNote::Mismatch(Fingerprint::of(b"cert a")));
         let note_b = Some(ReachNote::Mismatch(Fingerprint::of(b"cert b")));
-        assert_eq!(reach_note(None, Reach::Up), None);
+        let up = Reach::Up { boot: None };
+        assert_eq!(reach_note(None, up), None);
         assert_eq!(reach_note(None, a), note_a);
-        assert_eq!(reach_note(Some(Reach::Up), a), note_a);
+        assert_eq!(reach_note(Some(up), a), note_a);
         assert_eq!(reach_note(Some(Reach::Down), a), note_a);
         assert_eq!(reach_note(Some(a), a), None);
         assert_eq!(reach_note(Some(a), b), note_b);
-        assert_eq!(reach_note(Some(a), Reach::Up), Some(ReachNote::Matches));
+        assert_eq!(reach_note(Some(a), up), Some(ReachNote::Matches));
         assert_eq!(reach_note(Some(a), Reach::Down), None);
-        assert_eq!(reach_note(Some(Reach::Up), Reach::Down), None);
-        assert_eq!(reach_note(Some(Reach::Down), Reach::Up), None);
+        assert_eq!(reach_note(Some(up), Reach::Down), None);
+        assert_eq!(reach_note(Some(Reach::Down), up), None);
     }
 }
