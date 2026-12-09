@@ -3,6 +3,7 @@
 // The wording and the failure rules live in update.ts.
 import { nas, onNasClose } from './nas.svelte';
 import { powerBusy } from './power.svelte';
+import { probeNas } from './restart';
 import { beginRestartWait, onRestartEnd } from './restart.svelte';
 import { system } from './system.svelte';
 import { runFailure, updateRunCall, type UpdateStatus } from './update';
@@ -75,6 +76,9 @@ function run(status: UpdateStatus, reboot: boolean, resume: boolean): void {
 	const mine = ++generation;
 	updateRun.run = { phase: 'running', reboot, progress: null };
 	let percent: number | null = null;
+	// The NAS boot id before the install, asked alongside it: another one after the restart
+	// proves the NAS restarted.
+	const boot = reboot ? probeNas().then((probe) => probe.boot) : Promise.resolve(null);
 	nas()
 		.call(call.method, call.params, {
 			timeout: null,
@@ -88,7 +92,7 @@ function run(status: UpdateStatus, reboot: boolean, resume: boolean): void {
 			() => {
 				if (mine !== generation) return;
 				updateRun.run = reboot ? { phase: 'restarting' } : { phase: 'installed' };
-				if (reboot) waitForRestart(false);
+				if (reboot) waitForRestart(boot, false, mine);
 				else loadUpdateStatus();
 			},
 			(e: unknown) => {
@@ -100,14 +104,17 @@ function run(status: UpdateStatus, reboot: boolean, resume: boolean): void {
 						: end.kind === 'restarting'
 							? { phase: 'restarting' }
 							: { phase: 'failed', message: end.message };
-				if (end.kind === 'restarting') waitForRestart(true);
+				if (end.kind === 'restarting') waitForRestart(boot, true, mine);
 			}
 		);
 }
 
 /** `viaDrop`: truelite's link to the NAS dropped, so the NAS is already seen down. */
-function waitForRestart(viaDrop: boolean): void {
-	beginRestartWait('reboot', system.info?.hostname ?? null, { down: viaDrop });
+function waitForRestart(boot: Promise<string | null>, viaDrop: boolean, mine: number): void {
+	boot.then((id) => {
+		if (mine !== generation) return;
+		beginRestartWait('reboot', system.info?.hostname ?? null, { down: viaDrop, boot: id });
+	});
 }
 
 /** Forgets a failed run, a declined warning or an "installed" note. */

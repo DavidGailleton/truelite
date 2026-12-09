@@ -3,6 +3,7 @@
 // The wording and the outcome rules live in power.ts.
 import { nas, onNasClose } from './nas.svelte';
 import { POWER_TEXT, powerCall, powerOutcome, type PowerAction } from './power';
+import { probeNas } from './restart';
 import { beginRestartWait, onRestartEnd } from './restart.svelte';
 import { system } from './system.svelte';
 import { failure } from './ws';
@@ -45,6 +46,8 @@ export function startPower(action: PowerAction): void {
 	const mine = ++generation;
 	power.run = { phase: 'running', action };
 	const call = powerCall(action);
+	// The NAS boot id before the action: another one later proves it restarted.
+	let boot: string | null = null;
 	const end = (error: ReturnType<typeof failure> | null) => {
 		if (mine !== generation) return;
 		const outcome = powerOutcome(action, error);
@@ -54,18 +57,23 @@ export function startPower(action: PowerAction): void {
 			// (`reconnecting`) means it is already down.
 			beginRestartWait(action, system.info?.hostname ?? null, {
 				guess: error?.code === 'disconnected',
-				down: error?.code === 'reconnecting'
+				down: error?.code === 'reconnecting',
+				boot
 			});
 		} else {
 			power.run = { phase: 'failed', message: outcome.message };
 		}
 	};
-	nas()
-		.call(call.method, call.params, { timeout: null })
-		.then(
-			() => end(null),
-			(e: unknown) => end(failure(e))
-		);
+	probeNas().then((probe) => {
+		if (mine !== generation) return;
+		boot = probe.boot;
+		nas()
+			.call(call.method, call.params, { timeout: null })
+			.then(
+				() => end(null),
+				(e: unknown) => end(failure(e))
+			);
+	});
 }
 
 /** Forgets a failed attempt. */

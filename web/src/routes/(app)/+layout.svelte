@@ -5,7 +5,7 @@
 	import AppShell from '#lib/components/AppShell.svelte';
 	import RestartScreen from '#lib/components/RestartScreen.svelte';
 	import { connection, nas } from '#lib/nas.svelte.js';
-	import { restartLoginUrl, statusSignal } from '#lib/restart.js';
+	import { jobsVerdict, restartLoginUrl, statusSignal } from '#lib/restart.js';
 	import { endRestartWait, restart, useRestartWatch } from '#lib/restart.svelte.js';
 	import { endSession, loadSession, session } from '#lib/session.svelte.js';
 	import type { LayoutProps } from './$types';
@@ -32,9 +32,12 @@
 	});
 
 	// Follow the wait while the session lasts: the connection status is the server's own probe
-	// of the NAS. The NAS seen down then up with the session still valid: it is back. A guess
-	// the NAS never proves (still up after a grace) ends too. The rules live in restart.ts.
-	useRestartWatch(() => statusSignal(connection.status));
+	// of the NAS, and a live session means the NAS did not restart (it would have forgotten
+	// truelite's token). The NAS's power jobs say whether a restart is under way before the wait
+	// ends as `not-down`. The rules live in restart.ts.
+	useRestartWatch(() => statusSignal(connection.status), {
+		confirm: () => nas().call('core.get_jobs', []).then(jobsVerdict)
+	});
 
 	// The server was unreachable when the page opened: learn who is logged in once it answers.
 	$effect(() => {

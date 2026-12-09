@@ -13,12 +13,13 @@
 	import {
 		backText,
 		CERT_CHANGED,
+		notDownText,
 		pollDelay,
 		probeNas,
 		reachSignal,
-		type NasReach
+		type NasProbe
 	} from '#lib/restart.js';
-	import { endRestartWait, markWaitDown, restart, useRestartWatch } from '#lib/restart.svelte.js';
+	import { endRestartWait, restart, useRestartWatch } from '#lib/restart.svelte.js';
 	import { setSession } from '#lib/session.svelte.js';
 
 	let step = $state<'password' | 'code'>('password');
@@ -39,14 +40,10 @@
 	 * the app, or from before a reload).
 	 */
 	const waiting = $derived(!!restart.wait);
-	/** The NAS answered again after a restart: say so above the form. */
-	let back = $state<{ host: string | null } | null>(null);
+	/** How the wait ended, said above the form: the NAS is back, or never went down. */
+	let waitEnd = $state<{ reason: 'back' | 'not-down'; host: string | null } | null>(null);
 	/** The last answer of `GET /api/nas`, `null` before the first. */
-	let reach = $state<NasReach | null>(null);
-
-	// No session: a restart always ends it (the NAS forgets truelite's token), so the NAS was
-	// seen down. Also covers a reload during the wait, sent here by the (app) load.
-	markWaitDown();
+	let probe = $state<NasProbe | null>(null);
 
 	// Ask whether the NAS is back, paced by restart.ts; paused while the page is hidden.
 	$effect(() => {
@@ -57,7 +54,7 @@
 		const check = async () => {
 			const answer = await probeNas();
 			if (stopped) return;
-			reach = answer;
+			probe = answer;
 			timer = setTimeout(check, pollDelay(wait.kind, Date.now() - wait.since));
 		};
 		check();
@@ -67,16 +64,15 @@
 		};
 	});
 
-	useRestartWatch(
-		() => reachSignal(reach),
-		(reason, wait) => {
-			if (reason === 'back') {
-				back = { host: wait.host };
-				if (reach === 'cert_mismatch') error = CERT_CHANGED;
-			}
+	// No session here to ask the NAS's jobs: only the boot id proves a restart, and a NAS still
+	// up on the same boot ends the wait after the grace (the rules live in restart.ts).
+	useRestartWatch(() => reachSignal(probe, restart.wait), {
+		onend: (reason, wait) => {
+			if (reason === 'back' || reason === 'not-down') waitEnd = { reason, host: wait.host };
+			if (reason === 'back' && probe?.reach === 'cert_mismatch') error = CERT_CHANGED;
 			focusStep();
 		}
-	);
+	});
 
 	function stopWaiting() {
 		endRestartWait();
@@ -112,8 +108,8 @@
 	async function handle(result: LoginResult) {
 		switch (result.kind) {
 			case 'done':
-				// Logged in: the NAS answers, so any wait is over (none outlives a login).
-				endRestartWait('back');
+				// Logged in: the form never shows under a wait, so this only clears a stale one.
+				endRestartWait();
 				setSession(result.user);
 				await goto(safeNext(page.url.searchParams.get('next')), { replaceState: true });
 				return;
@@ -169,10 +165,12 @@
 				</p>
 			</header>
 
-			{#if back && !error}
+			{#if waitEnd && !error}
 				<p class="notice" role="status">
 					<Icon name="info" size={16} />
-					<span>{backText(back.host)}</span>
+					<span>
+						{waitEnd.reason === 'back' ? backText(waitEnd.host) : notDownText(waitEnd.host)}
+					</span>
 				</p>
 			{:else if ended && !error}
 				<p class="notice" role="status">

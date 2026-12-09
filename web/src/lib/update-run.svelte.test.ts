@@ -124,6 +124,7 @@ describe('update runs', () => {
 		update.status = status;
 		startPower('reboot');
 		installUpdate(status, { reboot: true });
+		await settle();
 		expect(pending.map((p) => p.method)).toEqual(['system.reboot']);
 		pending[0].resolve(null);
 		await settle();
@@ -140,6 +141,7 @@ describe('update runs', () => {
 		await settle();
 		startPower('reboot');
 		resumeUpdate();
+		await settle();
 		expect(pending.map((p) => p.method)).toEqual(['update.run', 'system.reboot']);
 		expect(updateRun.run?.phase).toBe('warning');
 	});
