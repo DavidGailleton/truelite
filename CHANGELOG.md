@@ -2,6 +2,17 @@
 
 Generated from conventional commits by git-cliff on every push to main.
 
+## v0.18.0 — 2026-12-09
+
+### Features
+
+- **server:** Give the restart wait the NAS boot id and its power jobs
+
+### Fixes
+
+- **system:** Prove a NAS restart by its boot id, not a timer
+- **web:** Say a sent action may have run when the session ends
+
 ## v0.17.0 — 2026-11-19
 
 ### Features
