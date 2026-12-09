@@ -32,18 +32,22 @@ export interface ErrorBody {
 	code: ErrorCode;
 	message: string;
 	errname?: string;
+	/** The call was already sent when the session ended (`logged_out`): it may have run. */
+	sent?: true;
 }
 
 /** A call or subscription that failed; `message` is in plain words, safe to show. */
 export class NasError extends Error {
 	readonly code: ErrorCode;
 	readonly errname?: string;
+	readonly sent?: true;
 
-	constructor({ code, message, errname }: ErrorBody) {
+	constructor({ code, message, errname, sent }: ErrorBody) {
 		super(message);
 		this.name = 'NasError';
 		this.code = code;
 		this.errname = errname;
+		if (sent) this.sent = true;
 	}
 }
 
@@ -58,10 +62,20 @@ export function shownError(e: unknown): ErrorBody | null {
 	return failure(e);
 }
 
+/**
+ * The code to explain a failed action by: a call already sent when the session ended reads as
+ * a dropped link (`disconnected`), since it may have run.
+ */
+export function actionCode({ code, sent }: ErrorBody): ErrorCode {
+	return code === 'logged_out' && sent ? 'disconnected' : code;
+}
+
 /** A failed call as an error body: a {@link NasError}'s own, or a generic one. */
 export function failure(e: unknown): ErrorBody {
 	if (!(e instanceof NasError)) return { code: 'bad_request', message: 'Something went wrong.' };
-	return { code: e.code, message: e.message, errname: e.errname };
+	const body: ErrorBody = { code: e.code, message: e.message, errname: e.errname };
+	if (e.sent) body.sent = true;
+	return body;
 }
 
 export interface EventData {
@@ -456,8 +470,18 @@ export class NasSocket {
 			this.#stableTimer = null;
 		}
 		// The session ended (logged out, expired, NAS session gone): every call ends with
-		// `logged_out`, not `disconnected`, so nothing reads it as the NAS going down.
+		// `logged_out`, not `disconnected`, so nothing reads it as the NAS going down. Those
+		// already sent say they may have run.
 		if (code === CLOSE_LOGGED_OUT) {
+			this.#rejectAll(
+				() =>
+					new NasError({
+						code: 'logged_out',
+						message: 'Your session ended. The action may or may not have run.',
+						sent: true
+					}),
+				true
+			);
 			this.#loggedOut();
 			return;
 		}

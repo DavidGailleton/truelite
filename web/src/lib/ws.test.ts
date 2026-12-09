@@ -317,11 +317,14 @@ describe('session end', () => {
 		last().serverClose(CLOSE_LOGGED_OUT);
 
 		expect(statuses.at(-1)).toBe('logged-out');
-		expect(await pending).toMatchObject({ code: 'logged_out' });
+		// Already sent: it may have run.
+		expect(await pending).toMatchObject({ code: 'logged_out', sent: true });
 		expect(got).toEqual([
 			{ status: 'ended', error: expect.objectContaining({ code: 'logged_out' }) }
 		]);
-		await expect(socket.call('x')).rejects.toMatchObject({ code: 'logged_out' });
+		const late = (await socket.call('x').catch((e: unknown) => e)) as NasError;
+		expect(late).toMatchObject({ code: 'logged_out' });
+		expect(late.sent).toBeUndefined();
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(FakeSocket.all).toHaveLength(1);
 		expect(fetchCalls).toEqual([]);

@@ -6,7 +6,7 @@
 import type { JobCall } from './app-actions';
 import { changelogText } from './app-upgrade';
 import { hasRole, isObj, isStr } from './system';
-import { type ErrorBody, BUSY_MESSAGE } from './ws';
+import { actionCode, type ErrorBody, BUSY_MESSAGE } from './ws';
 
 export const UPDATE_STATUS = 'update.status';
 
@@ -126,7 +126,7 @@ export function runFailure(
 				'Not enough free space on the boot disk for the update. Free some space and try again.'
 		};
 	}
-	switch (error.code) {
+	switch (actionCode(error)) {
 		case 'reconnecting':
 		case 'disconnected':
 			if (

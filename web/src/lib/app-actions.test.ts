@@ -79,6 +79,9 @@ describe('actionError', () => {
 		expect(actionError('restart', { code: 'disconnected', message: 'x' })).toContain(
 			'may still be working'
 		);
+		expect(actionError('restart', { code: 'logged_out', message: 'x', sent: true })).toContain(
+			'may still be working'
+		);
 		expect(actionError('start', { code: 'nas', message: 'Image pull failed' })).toBe(
 			"Couldn't start the app: Image pull failed"
 		);

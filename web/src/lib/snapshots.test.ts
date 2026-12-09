@@ -176,5 +176,11 @@ describe('snapshotError', () => {
 			"Couldn't take the snapshot: out of space"
 		);
 		expect(snapshotError('delete', { code: 'disconnected', message: '' })).toMatch(/dropped/);
+		expect(snapshotError('delete', { code: 'logged_out', message: '', sent: true })).toMatch(
+			/dropped/
+		);
+		expect(snapshotError('delete', { code: 'logged_out', message: 'Your session ended.' })).toBe(
+			"Couldn't delete the snapshot: Your session ended."
+		);
 	});
 });

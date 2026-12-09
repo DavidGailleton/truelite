@@ -97,6 +97,9 @@ describe('dialogs and errors', () => {
 			'POOL_WRITE'
 		);
 		expect(scrubError('pause', { code: 'reconnecting', message: '' })).toContain('pause the check');
+		expect(scrubError('pause', { code: 'logged_out', message: '', sent: true })).toMatch(
+			/may have worked/
+		);
 		expect(scrubError('stop', { code: 'nas', message: 'No scrub running' })).toBe(
 			"Couldn't stop the check: No scrub running"
 		);

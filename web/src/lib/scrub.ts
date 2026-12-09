@@ -6,7 +6,7 @@
 import type { JobCall } from './app-actions';
 import { UNAVAILABLE, type Scan } from './pools';
 import { hasRole } from './system';
-import { type ErrorBody, BUSY_MESSAGE } from './ws';
+import { actionCode, type ErrorBody, BUSY_MESSAGE } from './ws';
 
 export const SCRUB_METHOD = 'pool.scrub.scrub';
 
@@ -123,7 +123,7 @@ export function scrubError(action: ScrubAction, error: ErrorBody): string {
 		pause: 'pause the check',
 		stop: 'stop the check'
 	}[action];
-	switch (error.code) {
+	switch (actionCode(error)) {
 		case 'disconnected':
 		case 'reconnecting':
 			return `The connection dropped while truelite asked the NAS to ${what}. It may have worked: watch the pool's status line.`;

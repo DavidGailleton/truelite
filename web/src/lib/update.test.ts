@@ -167,6 +167,14 @@ describe('runFailure', () => {
 		});
 	});
 
+	it('says an update cut by the session ending may still be going on', () => {
+		const ended = { code: 'logged_out' as const, message: 'gone', sent: true as const };
+		expect(runFailure(ended, { reboot: true, percent: 80 })).toMatchObject({
+			kind: 'error',
+			message: expect.stringMatching(/may still be going on/)
+		});
+	});
+
 	it('words role, space and other errors plainly', () => {
 		const opts = { reboot: true, percent: null };
 		expect(runFailure(nas('EACCES'), opts)).toMatchObject({

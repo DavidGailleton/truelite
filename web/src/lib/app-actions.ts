@@ -5,7 +5,7 @@
 import type { App, AppState, AppUpdate } from './apps';
 import { updateCall } from './app-upgrade';
 import { hasRole } from './system';
-import { type ErrorBody, type JobProgress, BUSY_MESSAGE } from './ws';
+import { actionCode, type ErrorBody, type JobProgress, BUSY_MESSAGE } from './ws';
 
 export type AppAction = 'start' | 'stop' | 'restart' | 'update';
 
@@ -187,7 +187,7 @@ export function actionError(action: AppAction, error: ErrorBody): string {
 	if (error.errname === 'EACCES') {
 		return "Your account can't change apps. It needs the Apps write role (APPS_WRITE) on the NAS.";
 	}
-	switch (error.code) {
+	switch (actionCode(error)) {
 		case 'disconnected':
 		case 'reconnecting':
 			return `The connection dropped while the app was asked to ${verb}. It may still be working on it: watch its state.`;
