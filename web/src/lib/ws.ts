@@ -22,6 +22,8 @@ export type ErrorCode =
 	| 'timeout'
 	| 'reconnecting'
 	| 'busy'
+	/** Another search for updates (`truelite.check_app_images`) already runs. */
+	| 'check_running'
 	| 'logged_out'
 	| 'disconnected';
 

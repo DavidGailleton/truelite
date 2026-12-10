@@ -4,8 +4,9 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { actionError, type ActionRun, type AppAction, type JobCall } from './app-actions';
 import type { AppState } from './apps';
+import { forgetImageUpdate, refreshApps } from './apps.svelte';
 import { nas, onNasClose } from './nas.svelte';
-import { failure } from './ws';
+import { failure, type ErrorBody } from './ws';
 
 /** A done run is dropped after this even if the app never reached its new state. */
 const SETTLE_MAX_MS = 120_000;
@@ -51,9 +52,19 @@ export function dismissAction(id: string): void {
  * Runs `action` on app `id` through the job `call` (`actionCall` in app-actions.ts) and follows
  * it. A success leaves the run `done`: the app's new state comes later through the `app.query`
  * events, and the page then calls {@link finishAction}.
+ *
+ * Resolves when the job ends: `null` when it went well, else its error. Already running:
+ * resolves at once with a `busy` error.
  */
-export function runAction(id: string, action: AppAction, call: JobCall, from: AppState): void {
-	if (isRunning(id)) return;
+export function runAction(
+	id: string,
+	action: AppAction,
+	call: JobCall,
+	from: AppState
+): Promise<ErrorBody | null> {
+	if (isRunning(id)) {
+		return Promise.resolve({ code: 'busy', message: 'This app already has an action running.' });
+	}
 	const started = Date.now();
 	const mine: ActionRun = { action, progress: null, done: false, error: null, from, left: false };
 	runs.set(id, mine);
@@ -66,13 +77,17 @@ export function runAction(id: string, action: AppAction, call: JobCall, from: Ap
 		runs.set(id, next);
 		return true;
 	};
-	nas()
+	return nas()
 		.call(call.method, call.params, {
 			timeout: null,
 			onProgress: (progress) => update({ ...current, progress })
 		})
 		.then(
 			() => {
+				if (action === 'update') forgetImageUpdate(id);
+				// TrueNAS may send no event, or a stale one, once the job is over (#57): read the
+				// list again rather than trust the events alone.
+				refreshApps();
 				setTimeout(
 					() => {
 						const done = { ...current, done: true };
@@ -83,10 +98,13 @@ export function runAction(id: string, action: AppAction, call: JobCall, from: Ap
 					},
 					Math.max(0, MIN_SHOWN_MS - (Date.now() - started))
 				);
+				return null;
 			},
 			(e: unknown) => {
-				const error = actionError(action, failure(e));
+				const body = failure(e);
+				const error = actionError(action, body);
 				update({ ...current, progress: null, done: false, error });
+				return body;
 			}
 		);
 }

@@ -3,6 +3,7 @@
 // than patching it. No timer polling.
 import { nas, useTopic } from './nas.svelte';
 import { APP_QUERY } from './apps';
+import { imageOverlay } from './apps.svelte';
 import { detailQuery, parseAppDetail, type AppDetail } from './app-detail';
 import { needsRefetch, shownError, type ErrorBody, type TopicMessage } from './ws';
 
@@ -89,9 +90,16 @@ export function useAppDetail(id: string): AppDetailView {
 	const store = new AppDetailStore(id);
 	const topic = useTopic(APP_QUERY, (message) => store.onMessage(message));
 	$effect(() => () => store.stop());
+	// Newer images found by Search updates show here too (apps.svelte.ts).
+	const detail = $derived.by(() => {
+		const d = store.detail;
+		if (!d) return null;
+		const app = imageOverlay(d.app);
+		return app === d.app ? d : { ...d, app };
+	});
 	return {
 		get detail() {
-			return store.detail;
+			return detail;
 		},
 		get missing() {
 			return store.missing;

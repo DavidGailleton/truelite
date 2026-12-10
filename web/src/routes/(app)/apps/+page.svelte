@@ -3,7 +3,8 @@
 	// Live through `app.query` events (the store is shared with the dashboard card). Filter and
 	// search live in the URL (`?show=updates&q=jelly`), so a reload or a link keeps the view.
 	// Each row has the app's actions as icon buttons (start, stop, restart, update), confirmed in
-	// the same dialog as on the app page; on phones they sit on a second line.
+	// the same dialog as on the app page; on phones they sit on a second line. The header has
+	// Search updates and Update all (AppUpdateActions), their progress shows under it.
 	import { replaceState } from '$app/navigation';
 	import { canChangeApps } from '#lib/app-actions.js';
 	import { actionRun } from '#lib/app-actions.svelte.js';
@@ -21,7 +22,10 @@
 	import { cardView } from '#lib/card-state.js';
 	import { connection } from '#lib/nas.svelte.js';
 	import { session } from '#lib/session.svelte.js';
+	import { hasRole } from '#lib/system.js';
 	import AppActions from '#lib/components/AppActions.svelte';
+	import AppUpdateActions from '#lib/components/AppUpdateActions.svelte';
+	import AppUpdateStatus from '#lib/components/AppUpdateStatus.svelte';
 	import Card from '#lib/components/Card.svelte';
 	import CardBadge from '#lib/components/CardBadge.svelte';
 	import CardNotice from '#lib/components/CardNotice.svelte';
@@ -58,6 +62,7 @@
 	const canAct = $derived(
 		view.kind === 'ready' && !view.paused && canChangeApps(session.user?.roles)
 	);
+	const canSearch = $derived(view.kind === 'ready' && !view.paused);
 	const subtitle = $derived(
 		counts
 			? `${counts.all} ${counts.all === 1 ? 'app' : 'apps'} · ${counts.running} running`
@@ -71,7 +76,21 @@
 	}
 </script>
 
-<PageHeader title="Apps" {subtitle} loading={view.kind === 'loading'} />
+{#snippet headerActions()}
+	<AppUpdateActions
+		{list}
+		{canSearch}
+		canUpdate={canAct}
+		canSyncCatalog={hasRole(session.user?.roles, 'CATALOG_WRITE')}
+	/>
+{/snippet}
+
+<PageHeader
+	title="Apps"
+	{subtitle}
+	loading={view.kind === 'loading'}
+	actions={counts && counts.all > 0 ? headerActions : undefined}
+/>
 
 {#if view.kind === 'empty'}
 	<EmptyState
@@ -81,6 +100,7 @@
 	/>
 {:else}
 	<div class="page">
+		<AppUpdateStatus updates={counts?.updates ?? null} />
 		{#if counts}
 			<div class="toolbar">
 				<label class="field">

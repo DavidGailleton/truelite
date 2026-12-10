@@ -92,6 +92,25 @@ export function parseApps(raw: unknown): App[] | null {
 	return raw.map(parseApp).filter((a): a is App => a !== null);
 }
 
+/**
+ * `app` with the newer images truelite's own check found (`found`: app ids, app-updates.ts).
+ * Only custom apps, and only when the NAS reports no update itself.
+ */
+export function withImageUpdate(app: App, found: ReadonlySet<string>): App {
+	return app.update === null && app.custom && found.has(app.id)
+		? { ...app, update: 'images' }
+		: app;
+}
+
+/**
+ * The app an `app.query` event shows deploying (an update, from truelite or the TrueNAS UI; a
+ * start or restart too), or `null`.
+ */
+export function deployingId(event: EventData): string | null {
+	if (event.kind !== 'added' && event.kind !== 'changed') return null;
+	return isStr(event.id) && event.fields?.state === 'DEPLOYING' ? event.id : null;
+}
+
 /** The app list after an `app.query` event, or `null` when it should be queried again. */
 export function applyAppEvent(apps: readonly App[], event: EventData): App[] | null {
 	if (!isStr(event.id)) return null;

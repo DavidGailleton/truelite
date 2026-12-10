@@ -60,6 +60,10 @@ List, inspect, follow logs, then start/stop/restart/upgrade apps with confirmati
 - [x] #32 Follow app logs
 - [x] #33 Start, stop and restart apps with job progress
 - [x] #34 Upgrade apps with job progress
+- [ ] #57 Apps list: only the last of several updates refreshes
+- [x] #59 Apps: "Check for updates" button (Search updates: catalog sync)
+- [x] #60 Apps: check custom apps for newer images
+- [x] #62 Apps: "Update all" button
 
 ## Phase 5 — Storage
 

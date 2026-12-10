@@ -7,6 +7,8 @@ export interface SessionInfo {
 	roles: string[];
 	two_factor: boolean;
 	link: 'up' | 'reconnecting' | 'ended';
+	/** The id of the Docker container truelite runs in, when it runs in one. */
+	container?: string;
 }
 
 /** The logged-in user; `null` until loaded, or when nobody is logged in. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	appVersion,
 	applyAppEvent,
+	deployingId,
 	filterApps,
 	filterCounts,
 	parseApp,
@@ -82,6 +83,19 @@ describe('parseApps', () => {
 	it('keeps readable entries', () => {
 		expect(parseApps([raw(), { id: 'x' }])?.map((a) => a.id)).toEqual(['jellyfin']);
 		expect(parseApps({})).toBeNull();
+	});
+});
+
+describe('deployingId', () => {
+	it('names the app an event shows deploying', () => {
+		const fields = raw({ id: 'web', name: 'web', state: 'DEPLOYING' });
+		expect(deployingId({ kind: 'changed', id: 'web', fields })).toBe('web');
+		expect(deployingId({ kind: 'added', id: 'web', fields })).toBe('web');
+		expect(deployingId({ kind: 'removed', id: 'web' })).toBeNull();
+		expect(
+			deployingId({ kind: 'changed', id: 'web', fields: raw({ state: 'RUNNING' }) })
+		).toBeNull();
+		expect(deployingId({ kind: 'changed', id: 1, fields })).toBeNull();
 	});
 });
 

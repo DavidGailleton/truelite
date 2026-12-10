@@ -1,27 +1,62 @@
 // Svelte binding of the apps summary: the list follows `app.query` events, and is queried again
-// on (re)subscription. No timer polling.
+// on (re)subscription. No timer polling. Custom apps found with newer images by Search updates
+// (app-updates.svelte.ts) show an update on top of what the NAS reports.
+import { SvelteSet } from 'svelte/reactivity';
 import { nas, onNasClose, useTopic } from './nas.svelte';
 import {
 	APP_QUERY,
 	APP_SELECT,
 	applyAppEvent,
+	deployingId,
 	parseApps,
 	summarize,
+	withImageUpdate,
 	type App,
 	type AppSummary
 } from './apps';
 import { needsRefetch, shownError, type ErrorBody, type TopicMessage } from './ws';
 
-export const apps = $state<{
-	/** `null` until the first answer. */
+const store = $state<{
+	/** As the NAS reports it; `null` until the first answer. */
 	list: App[] | null;
-	/** Why the app list failed; `null` after a success. */
 	error: ErrorBody | null;
 }>({ list: null, error: null });
 
+/** Custom apps with newer images, found by Search updates. */
+const found = new SvelteSet<string>();
+
+const list = $derived(store.list && store.list.map((a) => withImageUpdate(a, found)));
+
+export const apps = {
+	/** `null` until the first answer. */
+	get list(): App[] | null {
+		return list;
+	},
+	/** Why the app list failed; `null` after a success. */
+	get error(): ErrorBody | null {
+		return store.error;
+	}
+};
+
+/** `app` with the newer images Search updates found, if any. Reactive. */
+export function imageOverlay(app: App): App {
+	return withImageUpdate(app, found);
+}
+
+/** Search updates found newer images for these custom apps (replaces the last search's). */
+export function setImageUpdates(ids: Iterable<string>): void {
+	found.clear();
+	for (const id of ids) found.add(id);
+}
+
+/** App `id` was updated: its newer images are the ones it runs now. */
+export function forgetImageUpdate(id: string): void {
+	found.delete(id);
+}
+
 let request = 0;
 
-const summary = $derived(apps.list ? summarize(apps.list) : null);
+const summary = $derived(list ? summarize(list) : null);
 
 /** The apps counted by state, `null` until the first answer. Reactive. */
 export function appSummary(): AppSummary | null {
@@ -30,9 +65,18 @@ export function appSummary(): AppSummary | null {
 
 onNasClose(() => {
 	request++;
-	apps.list = null;
-	apps.error = null;
+	store.list = null;
+	store.error = null;
+	found.clear();
 });
+
+/**
+ * Reads the app list again after something changed it, only when it was already loaded: a list
+ * no page has asked for is fetched by its own subscription when one does.
+ */
+export function refreshApps(): void {
+	if (store.list !== null) loadApps();
+}
 
 /** Queries the app list. */
 export function loadApps(): void {
@@ -41,29 +85,34 @@ export function loadApps(): void {
 		.call(APP_QUERY, [[], { select: [...APP_SELECT] }])
 		.then((raw) => {
 			if (mine !== request) return;
-			const list = parseApps(raw);
-			if (!list) {
-				apps.error = { code: 'bad_request', message: "The NAS sent apps truelite can't read." };
+			const parsed = parseApps(raw);
+			if (!parsed) {
+				store.error = { code: 'bad_request', message: "The NAS sent apps truelite can't read." };
 				return;
 			}
-			apps.list = list;
-			apps.error = null;
+			store.list = parsed;
+			store.error = null;
 		})
 		.catch((e: unknown) => {
 			if (mine !== request) return;
 			const error = shownError(e);
-			if (error) apps.error = error;
+			if (error) store.error = error;
 		});
 }
 
 function onAppMessage(message: TopicMessage): void {
 	if ('data' in message) {
+		// An app redeploying (updated from the TrueNAS UI too) runs the images it just pulled:
+		// newer images found before no longer apply. A start or restart also drops them; Search
+		// updates finds them again.
+		const deploying = deployingId(message.data);
+		if (deploying !== null) found.delete(deploying);
 		// After a failed reload the list may lack events: read it again rather than patch it.
-		const next = !apps.error && apps.list && applyAppEvent(apps.list, message.data);
-		if (next) apps.list = next;
+		const next = !store.error && store.list && applyAppEvent(store.list, message.data);
+		if (next) store.list = next;
 		else loadApps();
 	} else if (message.status === 'ended') {
-		apps.error = message.error;
+		store.error = message.error;
 	} else if (needsRefetch(message)) {
 		loadApps();
 	}
@@ -77,7 +126,7 @@ export function useApps(): { retry(): void } {
 	const topic = useTopic(APP_QUERY, onAppMessage);
 	return {
 		retry: () => {
-			apps.error = null;
+			store.error = null;
 			topic.retry();
 		}
 	};
