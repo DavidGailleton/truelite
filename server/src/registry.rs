@@ -11,7 +11,9 @@
 //! Hub's pull limit.
 //!
 //! Only HTTPS is spoken (redirects and token services included), anonymously: an image that
-//! needs a login is reported as such. Every request has a timeout and a body size cap.
+//! needs a login is reported as such. Every request has a timeout and a body size cap. A pull
+//! token goes only to the image's registry and to the host that issued it (a registry may
+//! redirect manifests there), never to a CDN or blob store a redirect points to.
 //!
 //! The image's own registry may be on the LAN (a self-hosted registry named in the compose
 //! file). Any other host, reached through a redirect or named as a token service, must resolve
@@ -265,7 +267,7 @@ impl Registry {
         let tag = image.tag.as_deref().unwrap_or("latest");
         let home = format!("https://{}", image.registry);
         let url = format!("{home}/v2/{}/manifests/{tag}", image.repo);
-        let mut bearer = None;
+        let mut bearer: Option<Bearer> = None;
         let mut res = self
             .send(&home, true, &url, Some(ACCEPT_MANIFESTS), None)
             .await?;
@@ -276,7 +278,7 @@ impl Registry {
                 .ok_or(CheckError::NeedsLogin)?;
             bearer = Some(self.token(&home, &challenge, &image.repo).await?);
             res = self
-                .send(&home, true, &url, Some(ACCEPT_MANIFESTS), bearer.clone())
+                .send(&home, true, &url, Some(ACCEPT_MANIFESTS), bearer.as_ref())
                 .await?;
         }
         status_ok(res.status)?;
@@ -285,7 +287,7 @@ impl Registry {
         }
         // No digest header: the digest is the hash of the manifest exactly as served.
         let res = self
-            .send(&home, false, &url, Some(ACCEPT_MANIFESTS), bearer)
+            .send(&home, false, &url, Some(ACCEPT_MANIFESTS), bearer.as_ref())
             .await?;
         status_ok(res.status)?;
         if res.body.is_empty() {
@@ -301,7 +303,7 @@ impl Registry {
         home: &str,
         challenge: &Challenge,
         repo: &str,
-    ) -> Result<String, CheckError> {
+    ) -> Result<Bearer, CheckError> {
         let scope = challenge
             .scope
             .clone()
@@ -326,34 +328,42 @@ impl Registry {
         }
         let t: Token = serde_json::from_slice(&res.body)
             .map_err(|_| CheckError::BadAnswer("a token truelite can't read"))?;
-        t.token
+        let token = t
+            .token
             .or(t.access_token)
             .filter(|t| !t.is_empty())
-            .ok_or(CheckError::BadAnswer("no token"))
+            .ok_or(CheckError::BadAnswer("no token"))?;
+        Ok(Bearer {
+            token,
+            issuer: origin(&challenge.realm).to_owned(),
+        })
     }
 
-    /// Sends a request, following up to [`REDIRECTS_MAX`] HTTPS redirects. The token is
-    /// dropped when a redirect leaves the origin (blob stores, CDNs). Only `home`, the image's
-    /// registry origin, may be a private address.
+    /// Sends a request, following up to [`REDIRECTS_MAX`] HTTPS redirects. Each hop carries the
+    /// token only when it goes to `home`, the image's registry origin, or to the host that
+    /// issued the token: not to blob stores or CDNs. Only `home` may be a private address.
     async fn send(
         &self,
         home: &str,
         head: bool,
         url: &str,
         accept: Option<&'static str>,
-        mut bearer: Option<String>,
+        bearer: Option<&Bearer>,
     ) -> Result<Response, CheckError> {
         let mut url = url.to_owned();
         for _ in 0..=REDIRECTS_MAX {
             if !url.starts_with("https://") {
                 return Err(CheckError::NotHttps);
             }
+            let here = origin(&url);
             let req = Request {
                 head,
                 url: url.clone(),
                 accept,
-                bearer: bearer.clone(),
-                private_ok: origin(&url) == home,
+                bearer: bearer
+                    .filter(|b| here == home || here == b.issuer)
+                    .map(|b| b.token.clone()),
+                private_ok: here == home,
             };
             let res = self
                 .fetch
@@ -376,13 +386,16 @@ impl Registry {
             } else {
                 return Err(CheckError::BadAnswer("a redirect truelite can't follow"));
             };
-            if origin(&next) != origin(&url) {
-                bearer = None;
-            }
             url = next;
         }
         Err(CheckError::BadAnswer("too many redirects"))
     }
+}
+
+/// An anonymous pull token and the origin of the token service that issued it.
+struct Bearer {
+    token: String,
+    issuer: String,
 }
 
 fn status_ok(status: u16) -> Result<(), CheckError> {
@@ -905,6 +918,14 @@ mod tests {
         ImageRef::parse("nginx").unwrap()
     }
 
+    /// Token `T` from Docker Hub's token service.
+    fn hub_token() -> Bearer {
+        Bearer {
+            token: "T".into(),
+            issuer: "https://auth.docker.io".into(),
+        }
+    }
+
     #[tokio::test]
     async fn an_anonymous_token_is_fetched_after_a_401() {
         let fetch = FakeFetch::new(|req| match (req.url.as_str(), req.bearer.as_deref()) {
@@ -1044,7 +1065,7 @@ mod tests {
                 true,
                 "https://registry-1.docker.io/v2/library/nginx/manifests/latest",
                 None,
-                Some("T".into()),
+                Some(&hub_token()),
             )
             .await
             .unwrap();
@@ -1055,6 +1076,43 @@ mod tests {
         // Only the image's own registry may be a private address.
         let private: Vec<_> = seen.iter().map(|r| r.private_ok).collect();
         assert_eq!(private, [true, true, false]);
+    }
+
+    /// A registry that sends manifests to the host of its token service (ghcr.io behind
+    /// another name): the token goes there too, so the image doesn't look private.
+    #[tokio::test]
+    async fn the_token_follows_a_redirect_to_the_host_that_issued_it() {
+        let fetch = FakeFetch::new(|req| {
+            Ok(match (req.url.as_str(), req.bearer.as_deref()) {
+                ("https://cr.example/v2/a/b/manifests/latest", None) => status(
+                    401,
+                    &[(
+                        "www-authenticate",
+                        r#"Bearer realm="https://ghcr.io/token",service="ghcr.io""#,
+                    )],
+                ),
+                (url, None) if url.starts_with("https://ghcr.io/token?") => Response {
+                    status: 200,
+                    body: br#"{"token":"G"}"#.to_vec(),
+                    ..Response::default()
+                },
+                ("https://cr.example/v2/a/b/manifests/latest", Some("G")) => status(
+                    307,
+                    &[("location", "https://ghcr.io/v2/a/b/manifests/latest")],
+                ),
+                ("https://ghcr.io/v2/a/b/manifests/latest", Some("G")) => {
+                    status(200, &[("docker-content-digest", D1)])
+                }
+                _ => status(401, &[]),
+            })
+        });
+        let image = ImageRef::parse("cr.example/a/b").unwrap();
+        let digest = Registry::new(fetch.clone()).digest(&image).await;
+        assert_eq!(digest.as_deref(), Ok(D1));
+        let last = fetch.seen().pop().unwrap();
+        assert_eq!(last.url, "https://ghcr.io/v2/a/b/manifests/latest");
+        assert_eq!(last.bearer.as_deref(), Some("G"));
+        assert!(!last.private_ok);
     }
 
     #[tokio::test]
@@ -1071,7 +1129,7 @@ mod tests {
         let url = "https://registry-1.docker.io/v2/library/nginx/manifests/latest";
         let home = "https://registry-1.docker.io";
         let res = registry
-            .send(home, true, url, None, Some("T".into()))
+            .send(home, true, url, None, Some(&hub_token()))
             .await
             .unwrap();
         assert_eq!(res.status, 200);
