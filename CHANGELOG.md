@@ -2,6 +2,25 @@
 
 Generated from conventional commits by git-cliff on every push to main.
 
+## v0.19.0 — 2026-12-10
+
+### Features
+
+- **server:** Check custom apps' images for newer builds
+- **web:** Search for app updates and update all apps
+
+### Fixes
+
+- **server:** Wait for NAS jobs to end before answering
+- **server:** Keep a registry token for the host that issued it
+- **server:** Read the own container id from Docker's /etc bind mounts only
+- **web:** Keep image finds a search can't vouch for
+- **web:** Say truelite's own update needs a new login
+
+### Documentation
+
+- **server:** Say which reads the image check makes outside the allowlist
+
 ## v0.18.0 — 2026-12-09
 
 ### Features
