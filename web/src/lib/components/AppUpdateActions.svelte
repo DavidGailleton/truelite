@@ -99,9 +99,7 @@
 			{/each}
 		</ul>
 		{#if selfLast}
-			<p class="note">
-				truelite updates itself last. This page loses its connection for a moment, then comes back.
-			</p>
+			<p class="note">truelite updates itself last. It restarts, so you'll need to log in again.</p>
 		{/if}
 		{#if asked.skipped.length > 0}
 			<p class="note">

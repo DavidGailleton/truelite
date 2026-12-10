@@ -228,5 +228,7 @@ describe('update all', () => {
 		expect(batchSummary('stopped', 2, [])).toBe('2 apps updated; stopped before the rest.');
 		expect(batchSummary('done', 0, [])).toBe('Nothing was updated.');
 		expect(batchSummary('dropped', 1, [])).toContain('connection dropped');
+		// truelite's restart ends every session: the page comes back to the login.
+		expect(batchSummary('dropped', 1, [])).toContain('log in again');
 	});
 });

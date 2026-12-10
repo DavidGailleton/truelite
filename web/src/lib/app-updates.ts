@@ -239,7 +239,7 @@ export type BatchEnd = 'done' | 'stopped' | 'dropped';
 /** The line after an Update all. */
 export function batchSummary(end: BatchEnd, updated: number, failed: readonly string[]): string {
 	if (end === 'dropped') {
-		return "The connection dropped, so the remaining updates weren't started. If truelite was updating itself, this is expected: check the list once it's back.";
+		return "The connection dropped, so the remaining updates weren't started. If truelite was updating itself, this is expected: log in again once it's back, then check the list.";
 	}
 	const parts: string[] = [];
 	if (updated > 0) parts.push(`${updated} ${updated === 1 ? 'app' : 'apps'} updated`);
