@@ -79,7 +79,9 @@ Planned (phases 2+), keep new code consistent with it:
   never "accept invalid certs". `midclt` over SSH was rejected; don't propose it.
 - Check every TrueNAS method/event name against api.truenas.com (25.10) before using it.
 - Phase order: API client + login → dashboard (read-only) → apps → storage → updates & reboot →
-  PWA + polish → releases. Read-only first; every action needs a confirmation dialog.
+  PWA + polish → releases. Read-only first; every action needs a confirmation dialog, except
+  jobs that only refresh what the NAS reads from upstream and change no app or data
+  (`catalog.sync` of the apps page's Search updates).
 
 ## Performance rules
 

@@ -437,16 +437,20 @@ pub struct SessionInfo<'a> {
     two_factor: bool,
     /// [`Link::as_str`].
     link: &'static str,
+    /// The id of the container truelite runs in ([`crate::container::OwnContainer`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container: Option<&'a str>,
 }
 
 impl<'a> SessionInfo<'a> {
-    pub fn of(session: &'a truenas::Session) -> Self {
+    pub fn of(session: &'a truenas::Session, container: Option<&'a str>) -> Self {
         let user = session.user();
         Self {
             username: &user.username,
             roles: &user.roles,
             two_factor: user.two_factor,
             link: session.link().borrow().as_str(),
+            container,
         }
     }
 }

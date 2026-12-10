@@ -21,6 +21,7 @@ use tracing::Instrument;
 
 use crate::allowlist::{Allowlist, Stream};
 use crate::origin::SameOrigin;
+use crate::registry::Registry;
 use crate::sessions::{Authed, NotLoggedIn, SessionStore, WsGuard};
 use crate::truenas::{self, Event, Link, Update, UpdateKind};
 
@@ -53,6 +54,7 @@ pub async fn upgrade(
     Authed { session, id }: Authed,
     State(sessions): State<SessionStore>,
     State(allow): State<Allowlist>,
+    State(registry): State<Registry>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let Some(guard) = sessions.ws_guard(id.as_str()) else {
@@ -66,6 +68,7 @@ pub async fn upgrade(
             let bridge = Bridge {
                 session,
                 allow,
+                registry,
                 out_tx,
                 calls: JoinSet::new(),
                 jobs: JoinSet::new(),
@@ -285,6 +288,8 @@ fn logged_out_close() -> Message {
 struct Bridge {
     session: truenas::Session,
     allow: Allowlist,
+    /// For the jobs truelite runs itself (`truenas::app_images`).
+    registry: Registry,
     out_tx: mpsc::Sender<String>,
     calls: JoinSet<()>,
     /// Actions, counted apart from `calls` ([`MAX_JOBS`]).
@@ -399,7 +404,9 @@ impl Bridge {
             ));
         }
         let job = self.allow.job(&method);
+        let local = self.allow.local_job(&method);
         let params = match job
+            .or(local)
             .or_else(|| self.allow.action(&method))
             .or_else(|| self.allow.checked_read(&method))
         {
@@ -424,7 +431,7 @@ impl Bridge {
         };
         let session = self.session.clone();
         let out = self.out_tx.clone();
-        if job.is_some() {
+        if job.is_some() || local.is_some() {
             reap(&mut self.jobs);
             if self.jobs.len() >= MAX_JOBS {
                 let error = WireError::new(
@@ -433,8 +440,23 @@ impl Bridge {
                 );
                 return Some(reply_err(Some(id), error));
             }
-            self.jobs
-                .spawn(run_job(session, id, method, params, out).in_current_span());
+            if local.is_some() {
+                // One image check at a time in the whole server (two tabs, a script).
+                let Some(slot) = self.registry.try_check_slot() else {
+                    let error = WireError::new(
+                        "check_running",
+                        "a search for updates is already running; try again when it ends",
+                    );
+                    return Some(reply_err(Some(id), error));
+                };
+                let registry = self.registry.clone();
+                self.jobs.spawn(
+                    run_local_job(session, registry, slot, id, method, out).in_current_span(),
+                );
+            } else {
+                self.jobs
+                    .spawn(run_job(session, id, method, params, out).in_current_span());
+            }
             return None;
         }
         reap(&mut self.calls);
@@ -526,6 +548,50 @@ async fn run_job(
             }
         }
     };
+    let _ = out.send(encode(&reply)).await;
+}
+
+/// Runs a job truelite does itself (`allowlist::LOCAL_JOBS`, params already checked) and sends
+/// its progress, then its reply, as [`run_job`] does. `slot` ([`Registry::try_check_slot`]) is
+/// held until the job is done, and freed before its reply goes out: the page may search again at
+/// once.
+async fn run_local_job(
+    session: truenas::Session,
+    registry: Registry,
+    slot: tokio::sync::OwnedSemaphorePermit,
+    id: u32,
+    method: String,
+    out: mpsc::Sender<String>,
+) {
+    tracing::info!(%method, "local job");
+    let progress = |progress: truenas::jobs::JobProgress| {
+        let _ = out.try_send(encode(&JobUpdate {
+            id,
+            progress: &progress,
+        }));
+    };
+    let reply = match method.as_str() {
+        truenas::app_images::CHECK_METHOD => {
+            match truenas::app_images::check(&session, &registry, progress).await {
+                Ok(result) => Reply::Ok {
+                    id,
+                    result: serde_json::to_value(result).unwrap_or_default(),
+                },
+                Err(e) => {
+                    tracing::info!(%method, error = %e, "local job failed");
+                    Reply::Err {
+                        id: Some(id),
+                        error: WireError::from_nas(&e),
+                    }
+                }
+            }
+        }
+        _ => Reply::Err {
+            id: Some(id),
+            error: WireError::new("not_allowed", "truelite does not allow this action"),
+        },
+    };
+    drop(slot);
     let _ = out.send(encode(&reply)).await;
 }
 
@@ -677,8 +743,15 @@ mod tests {
             Self::with(Allowlist::default()).await
         }
 
-        /// A logged-in `admin` on the fake NAS, served on a real port.
+        /// A logged-in `admin` on the fake NAS, served on a real port, with `allowlist` and a
+        /// registry that is never reached.
         async fn with(allowlist: Allowlist) -> Self {
+            Self::build(allowlist, crate::registry::fake::offline()).await
+        }
+
+        /// A logged-in `admin` on the fake NAS, served on a real port, with `registry` for the
+        /// image check.
+        async fn build(allowlist: Allowlist, registry: Registry) -> Self {
             let opts = SessionOptions {
                 backoff_min: Duration::from_millis(20),
                 backoff_max: Duration::from_millis(100),
@@ -690,6 +763,8 @@ mod tests {
                 login: Login::new(None, SessionOptions::default(), LimitOptions::default()),
                 allowlist,
                 origins: crate::origin::Origins::default(),
+                registry,
+                own_container: crate::container::OwnContainer::default(),
             };
             let id = state.sessions.insert(session).unwrap().as_str().to_owned();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1075,6 +1150,115 @@ mod tests {
         assert_eq!(
             next(&mut ws).await,
             json!({"id": 101, "result": {"hostname": "truenas"}})
+        );
+    }
+
+    /// #60: the image check runs in the server, reads the NAS as the user, asks the registry
+    /// and sends progress, then the result.
+    #[tokio::test]
+    async fn the_image_check_runs_in_the_server_with_progress() {
+        use crate::registry::fake::{FakeFetch, status};
+        const NEW: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let fetch = FakeFetch::new(|_| Ok(status(200, &[("docker-content-digest", NEW)])));
+        let h = Harness::build(Allowlist::default(), Registry::new(fetch.clone())).await;
+        let mut ws = h.open().await;
+        send(
+            &mut ws,
+            json!({"op": "call", "id": 3, "method": "truelite.check_app_images", "params": []}),
+        )
+        .await;
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"id": 3, "progress": {"percent": 100, "description": "Checked 1 of 1 image"}})
+        );
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"id": 3, "result": {"apps": [
+                {"app": "broken", "update": false, "error": "couldn't read its compose file",
+                 "images": []},
+                {"app": "web", "update": true, "images": [
+                    {"service": "app", "image": "nginx:1", "status": "update"},
+                    {"service": "db", "image": "${DB_IMAGE}", "status": "skipped",
+                     "reason": "the image name uses a variable"}]}]}})
+        );
+        let seen = fetch.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].url,
+            "https://registry-1.docker.io/v2/library/nginx/manifests/1"
+        );
+        // Only reads went to the NAS, and the method itself never did.
+        let methods = h.methods();
+        assert!(!methods.iter().any(|m| m == "truelite.check_app_images"));
+        let reads = ["app.query", "app.config", "app.image.query"];
+        assert!(
+            methods
+                .iter()
+                .filter(|m| !m.starts_with("auth.") && !m.starts_with("core."))
+                .all(|m| reads.contains(&m.as_str())),
+            "{methods:?}"
+        );
+        assert!(
+            h.mock
+                .requests()
+                .iter()
+                .any(|c| c.method == "app.image.query"
+                    && c.params == json!([[], {"select": ["repo_tags", "repo_digests"]}]))
+        );
+        // Params are refused like an action's.
+        let req = json!({"op": "call", "id": 4, "method": "truelite.check_app_images",
+            "params": ["x"]});
+        send(&mut ws, req).await;
+        assert_eq!(next(&mut ws).await["error"]["code"], "bad_request");
+    }
+
+    /// #60: a second image check while one runs, from any socket, is refused with
+    /// `check_running` (not `busy`, which means the NAS or this page is overloaded).
+    #[tokio::test]
+    async fn only_one_image_check_runs_at_a_time() {
+        let registry = crate::registry::fake::offline();
+        let h = Harness::build(Allowlist::default(), registry.clone()).await;
+        let mut ws = h.open().await;
+        let running = registry.try_check_slot().unwrap();
+        let call = |id: u32| json!({"op": "call", "id": id, "method": "truelite.check_app_images", "params": []});
+        send(&mut ws, call(1)).await;
+        let reply = next(&mut ws).await;
+        assert_eq!(
+            (reply["id"].clone(), reply["error"]["code"].clone()),
+            (json!(1), json!("check_running"))
+        );
+        drop(running);
+        send(&mut ws, call(2)).await;
+        let mut reply = next(&mut ws).await;
+        while reply.get("progress").is_some() {
+            reply = next(&mut ws).await;
+        }
+        assert_eq!(reply["id"], 2);
+        assert!(reply.get("result").is_some(), "{reply}");
+        // The slot is free again once the check has answered.
+        assert!(registry.try_check_slot().is_some());
+    }
+
+    /// #59: Search updates refreshes the catalog with `catalog.sync`, which takes no params.
+    #[tokio::test]
+    async fn the_catalog_sync_goes_upstream_without_params() {
+        let h = Harness::new().await;
+        let mut ws = h.open().await;
+        let req = json!({"op": "call", "id": 1, "method": "catalog.sync", "params": [true]});
+        send(&mut ws, req).await;
+        assert_eq!(next(&mut ws).await["error"]["code"], "bad_request");
+        send(
+            &mut ws,
+            json!({"op": "call", "id": 2, "method": "catalog.sync", "params": []}),
+        )
+        .await;
+        assert_eq!(next(&mut ws).await["progress"]["percent"], 50);
+        assert_eq!(next(&mut ws).await, json!({"id": 2, "result": null}));
+        assert!(
+            h.mock
+                .requests()
+                .iter()
+                .any(|c| c.method == "catalog.sync" && c.params == json!([]))
         );
     }
 

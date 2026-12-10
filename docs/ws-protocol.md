@@ -40,7 +40,8 @@ Error `code`s, with `message` always in plain words:
 | `nas` | the NAS refused; `errname` (`EACCES`, …) when it gave one | show `message` |
 | `timeout` | the NAS did not answer in time | offer a retry |
 | `reconnecting` | the link to the NAS did not come back in time | offer a retry |
-| `busy` | too many calls or topics at once on this socket | retry later |
+| `busy` | too many calls or topics at once on this socket, or the NAS is overloaded | retry later |
+| `check_running` | a search for updates (`truelite.check_app_images`) already runs | wait for it |
 | `logged_out` | the session has ended | the socket closes with 4401 right after |
 
 A call is never sent twice: after a `timeout` or `reconnecting` it may or may not have run.
@@ -96,6 +97,41 @@ reply:
   (`errname` `EACCES`).
 - The job goes on on the NAS when the page or the socket closes, and after `reconnecting`: its
   outcome then shows in the `app.query` events.
+
+Two jobs of the apps page's **Search updates** only read upstream and change no app, so they
+have no confirmation dialog:
+
+- `catalog.sync` (`CATALOG_WRITE`): `[]`. Refreshes the TrueNAS catalog now instead of at the
+  NAS's daily sync. The NAS then reports new catalog versions in `upgrade_available` on the next
+  `app.query`; no `app.query` event follows the sync, so query the list again when it ends.
+- `truelite.check_app_images`: `[]`. **Not a TrueNAS method**: the server runs it itself
+  (`LOCAL_JOBS` in `server/src/allowlist.rs`, `server/src/truenas/app_images.rs`). It reads each
+  custom app's compose file (`app.config`) and the NAS's images (`app.image.query`) as the
+  logged-in user (`APPS_READ`), then asks each image's registry over HTTPS, anonymously,
+  whether the tag now points to another digest. Progress is `"Checked 3 of 12 images"`
+  (`"1 image"` for one). The whole check, NAS reads included, stops after 2 minutes: apps and
+  images not reached by then are reported as timed out, and a list read not done by then fails
+  the call with `timeout`. An app whose compose file can't be read is reported with an `error`;
+  only a lost link or session fails the whole check. One check runs at a time in the whole
+  server: another call meanwhile gets `check_running`. The image's own registry may be on the
+  LAN; a redirect or token service on another host must resolve to public addresses only. The
+  result:
+
+  ```json
+  {"apps": [
+    {"app": "web", "update": true, "images": [
+      {"service": "app", "image": "nginx:1", "status": "update"},
+      {"service": "db", "image": "${DB_IMAGE}", "status": "skipped",
+       "reason": "the image name uses a variable"}]},
+    {"app": "broken", "update": false, "error": "couldn't read its compose file", "images": []}
+  ]}
+  ```
+
+  `status`: `update` (newer image under the same tag), `current`, `pinned` (the compose file
+  names a digest), `not_pulled` (the NAS has no image under this tag), `skipped` or `failed`
+  (with a plain-words `reason`: a login is needed, the registry can't be reached, …). An app with
+  `update: true` is updated with `app.pull_images`, which pulls the same tags again and
+  redeploys. The compose file is never changed.
 
 ### Plain actions
 

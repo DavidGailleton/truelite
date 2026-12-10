@@ -493,6 +493,20 @@ pub fn fake_nas() -> (
             "disk.temperature_agg" => {
                 Reply::Result(json!({"sda": {"min": 30, "max": 41, "avg": 35.5}}))
             }
+            // The image check (`app_images`): custom apps, their compose files, local images.
+            "app.query"
+                if *params == json!([[["custom_app", "=", true]], {"select": ["name"]}]) =>
+            {
+                Reply::Result(json!([{"name": "web"}, {"name": "broken"}]))
+            }
+            "app.config" if *p == "web" => Reply::Result(json!({"services": {
+                "app": {"image": "nginx:1"},
+                "db": {"image": "${DB_IMAGE}"},
+                "tool": {"build": "."}}})),
+            "app.config" => Reply::Error(json!({"code": -32001, "message": "Method call error",
+                "data": {"error": 2, "errname": "ENOENT", "reason": "No such file"}})),
+            "app.image.query" => Reply::Result(json!([{"repo_tags": ["nginx:1"], "repo_digests":
+                ["nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111"]}])),
             "app.query" => Reply::Result(json!([{"id": "jellyfin", "state": "RUNNING",
                 "active_workloads": {"container_details": [{"id": "c1", "state": "running"}]},
                 "metadata": {"description": "Media server"}}])),
@@ -512,7 +526,8 @@ pub fn fake_nas() -> (
                 Reply::Ignore
             }
             "app.start" | "app.stop" | "app.redeploy" | "app.upgrade" | "app.pull_images"
-            | "pool.scrub.scrub" | "update.run" | "system.reboot" | "system.shutdown" => {
+            | "pool.scrub.scrub" | "update.run" | "system.reboot" | "system.shutdown"
+            | "catalog.sync" => {
                 let job = |id: u32, ids: &str, percent: u32| {
                     format!(
                         r#"{{"jsonrpc":"2.0","method":"collection_update","params":{{"msg":"added","collection":"core.get_jobs","id":{id},"fields":{{"id":{id},"message_ids":[{ids}],"method":"{method}","state":"RUNNING","progress":{{"percent":{percent},"description":"Working on {app}","extra":null}}}}}}}}"#,

@@ -22,6 +22,7 @@ use ring::rand::SystemRandom;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::container::OwnContainer;
 use crate::origin::SameOrigin;
 use crate::rate_limit::{LimitOptions, RateLimiter, RetryAfter};
 use crate::sessions::{
@@ -369,6 +370,7 @@ pub async fn password(
     _: SameOrigin,
     State(login): State<Login>,
     State(sessions): State<SessionStore>,
+    State(own): State<OwnContainer>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     form: Result<Json<PasswordForm>, JsonRejection>,
 ) -> Result<Response, LoginError> {
@@ -392,7 +394,7 @@ pub async fn password(
     .map_err(|_| LoginError::TimedOut)?
     .map_err(LoginError::from_nas)?;
     match step {
-        LoginStep::Done(session) => admit(session, &sessions).await,
+        LoginStep::Done(session) => admit(session, &sessions, &own).await,
         LoginStep::OtpRequired(otp) => {
             let ticket = login.park(otp)?;
             Ok((
@@ -409,6 +411,7 @@ pub async fn otp(
     _: SameOrigin,
     State(login): State<Login>,
     State(sessions): State<SessionStore>,
+    State(own): State<OwnContainer>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     form: Result<Json<OtpForm>, JsonRejection>,
@@ -436,7 +439,7 @@ pub async fn otp(
         Ok(Ok(step)) => step,
     };
     match step {
-        LoginStep::Done(session) => Ok(match admit(session, &sessions).await {
+        LoginStep::Done(session) => Ok(match admit(session, &sessions, &own).await {
             Ok(mut res) => {
                 res.headers_mut()
                     .append(header::SET_COOKIE, clear_otp_cookie());
@@ -467,14 +470,18 @@ fn ended(e: LoginError) -> Response {
 
 /// Turns a NAS session into a browser session: checks web UI access, stores it and sets the
 /// session cookie.
-async fn admit(session: truenas::Session, sessions: &SessionStore) -> Result<Response, LoginError> {
+async fn admit(
+    session: truenas::Session,
+    sessions: &SessionStore,
+    own: &OwnContainer,
+) -> Result<Response, LoginError> {
     if !session.user().webui_access {
         tracing::info!(user = %session.user().username, "login refused: no web UI access");
         let _ = tokio::time::timeout(LOGOUT_TIMEOUT, session.logout()).await;
         return Err(LoginError::NoWebUi);
     }
     // Serialized now: `insert` takes the session.
-    let body = Json(SessionInfo::of(&session)).into_response();
+    let body = Json(SessionInfo::of(&session, own.as_deref())).into_response();
     let id = sessions.insert(session).map_err(|_| LoginError::Full)?;
     Ok((
         [(
@@ -520,6 +527,8 @@ mod tests {
                 login: Login::new(Some(ep), SessionOptions::default(), LimitOptions::default()),
                 allowlist: crate::allowlist::Allowlist::default(),
                 origins: crate::origin::Origins::default(),
+                registry: crate::registry::fake::offline(),
+                own_container: crate::container::OwnContainer::default(),
             };
             Self { mock, state }
         }
@@ -799,6 +808,8 @@ mod tests {
             login: Login::new(None, SessionOptions::default(), LimitOptions::default()),
             allowlist: crate::allowlist::Allowlist::default(),
             origins: crate::origin::Origins::default(),
+            registry: crate::registry::fake::offline(),
+            own_container: crate::container::OwnContainer::default(),
         };
         let req = Request::post("/api/login")
             .header(header::CONTENT_TYPE, "application/json")
@@ -831,6 +842,8 @@ mod tests {
             login: Login::new(nas, SessionOptions::default(), LimitOptions::default()),
             allowlist: crate::allowlist::Allowlist::default(),
             origins: crate::origin::Origins::default(),
+            registry: crate::registry::fake::offline(),
+            own_container: crate::container::OwnContainer::default(),
         }
     }
 

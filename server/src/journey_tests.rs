@@ -54,6 +54,8 @@ impl Journey {
             login: Login::new(Some(ep), opts, LimitOptions::default()),
             allowlist: Allowlist::default(),
             origins: Origins::default(),
+            registry: crate::registry::fake::offline(),
+            own_container: crate::container::OwnContainer::default(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

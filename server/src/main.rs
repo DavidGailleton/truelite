@@ -2,11 +2,13 @@
 
 mod allowlist;
 mod config;
+mod container;
 #[cfg(test)]
 mod journey_tests;
 mod login;
 mod origin;
 mod rate_limit;
+mod registry;
 mod security;
 mod sessions;
 mod static_files;
@@ -27,9 +29,11 @@ use tracing_subscriber::EnvFilter;
 
 use crate::allowlist::Allowlist;
 use crate::config::Config;
+use crate::container::OwnContainer;
 use crate::login::Login;
 use crate::origin::{Origins, SameOrigin};
 use crate::rate_limit::LimitOptions;
+use crate::registry::Registry;
 use crate::sessions::{
     Authed, LOGOUT_TIMEOUT, SessionInfo, SessionStore, StoreOptions, clear_cookie, cookie_value,
 };
@@ -46,6 +50,22 @@ pub struct AppState {
     pub allowlist: Allowlist,
     /// Origins accepted besides the request's own (`TRUELITE_ALLOWED_ORIGINS`).
     pub origins: Origins,
+    /// Container registries, for the image update check of custom apps.
+    pub registry: Registry,
+    /// The container truelite runs in, so the web app can tell which app is truelite.
+    pub own_container: OwnContainer,
+}
+
+impl FromRef<AppState> for OwnContainer {
+    fn from_ref(state: &AppState) -> Self {
+        state.own_container.clone()
+    }
+}
+
+impl FromRef<AppState> for Registry {
+    fn from_ref(state: &AppState) -> Self {
+        state.registry.clone()
+    }
 }
 
 impl FromRef<AppState> for Origins {
@@ -117,11 +137,25 @@ async fn main() {
     sessions.spawn_sweeper();
     let login = Login::new(endpoint, SessionOptions::default(), LimitOptions::default());
     login.spawn_sweeper(sessions.options().sweep_every);
+    let registry = match Registry::https() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("cannot set up TLS for container registries: {e}");
+            std::process::exit(1);
+        }
+    };
+    let own_container = OwnContainer::detect();
+    match own_container.as_deref() {
+        Some(id) => tracing::info!(container = %id, "running in a container"),
+        None => tracing::info!("not running in a Docker container"),
+    }
     let app = router(AppState {
         sessions: sessions.clone(),
         login,
         allowlist: Allowlist::default(),
         origins: Origins::new(config.allowed_origins),
+        registry,
+        own_container,
     });
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -161,8 +195,8 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 /// Who is logged in, for the web app. 401 when nobody is.
-async fn session_info(Authed { session, .. }: Authed) -> Response {
-    Json(SessionInfo::of(&session)).into_response()
+async fn session_info(State(own): State<OwnContainer>, Authed { session, .. }: Authed) -> Response {
+    Json(SessionInfo::of(&session, own.as_deref())).into_response()
 }
 
 /// Ends the session, here and on the NAS, and deletes the cookie. Succeeds without a session.
@@ -215,6 +249,8 @@ mod tests {
             login: Login::new(None, SessionOptions::default(), LimitOptions::default()),
             allowlist: Allowlist::default(),
             origins: Origins::default(),
+            registry: crate::registry::fake::offline(),
+            own_container: crate::container::OwnContainer::default(),
         }
     }
 
@@ -280,6 +316,21 @@ mod tests {
         assert!(set_cookie(&res).unwrap().ends_with("Max-Age=0"));
     }
 
+    /// The web app finds which app is truelite by the container it runs in.
+    #[tokio::test]
+    async fn the_session_names_truelites_container() {
+        let (_mock, _nas, session) = logged_in(SessionOptions::default()).await;
+        let state = AppState {
+            own_container: OwnContainer(Some("4f1c2b3a4d5e".into())),
+            ..test_state()
+        };
+        let id = state.sessions.insert(session).unwrap();
+        let res = send(&state, with_cookie("GET", "/api/session", id.as_str())).await;
+        let body = to_bytes(res.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["container"], "4f1c2b3a4d5e");
+    }
+
     #[tokio::test]
     async fn session_then_logout() {
         let (mock, _nas, session) = logged_in(SessionOptions::default()).await;
@@ -293,6 +344,7 @@ mod tests {
         assert_eq!(body["username"], "admin");
         assert_eq!(body["roles"], json!(["READONLY_ADMIN"]));
         assert_eq!(body["link"], "up");
+        assert!(body.get("container").is_none(), "{body}");
 
         let res = send(&state, with_cookie("POST", "/api/logout", id.as_str())).await;
         assert_eq!(res.status(), StatusCode::NO_CONTENT);

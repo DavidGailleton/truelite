@@ -118,6 +118,9 @@ const JOB_METHODS: &[(&str, ActionCheck)] = &[
         "app.pull_images",
         crate::truenas::apps::app_pull_images_param,
     ),
+    // Apps page: Search updates refreshes the catalog now, not at the NAS's daily sync
+    // (CATALOG_WRITE). Params `[]`. Reads upstream only: no confirmation dialog.
+    ("catalog.sync", no_params),
     // Storage page: Check now, Pause, Resume, Stop a scrub (POOL_WRITE). Params
     // `[pool, "START"|"PAUSE"|"STOP"]`; START's job lasts the whole scrub.
     ("pool.scrub.scrub", crate::truenas::pools::scrub_param),
@@ -148,6 +151,25 @@ const ACTIONS: &[(&str, ActionCheck)] = &[
     ),
 ];
 
+/// Jobs truelite runs itself, never forwarded to the NAS as such: each makes its own allowlisted
+/// reads as the logged-in user. Sent and followed like [`JOB_METHODS`] (progress, then reply).
+const LOCAL_JOBS: &[(&str, ActionCheck)] = &[
+    // Apps page: Search updates asks the registries whether custom apps' images have newer
+    // builds (`truenas::app_images`; APPS_READ reads). Params `[]`.
+    (
+        crate::truenas::app_images::CHECK_METHOD,
+        crate::truenas::app_images::check_param,
+    ),
+];
+
+/// The check of methods that take no params: `[]` only.
+fn no_params(params: &Value) -> Option<Value> {
+    params
+        .as_array()?
+        .is_empty()
+        .then(|| Value::Array(Vec::new()))
+}
+
 /// Reads whose params the server rebuilds: the browser never chooses what they return.
 const CHECKED_READS: &[(&str, ActionCheck)] = &[
     // Restart wait: are a restart, shutdown or update-with-restart job under way on this boot
@@ -163,6 +185,7 @@ pub struct Allowlist {
     events: &'static [&'static str],
     param_events: &'static [ParamEvent],
     jobs: &'static [(&'static str, ActionCheck)],
+    local_jobs: &'static [(&'static str, ActionCheck)],
     actions: &'static [(&'static str, ActionCheck)],
     reads: &'static [(&'static str, ActionCheck)],
 }
@@ -176,6 +199,7 @@ impl Allowlist {
             events,
             param_events: &[],
             jobs: &[],
+            local_jobs: &[],
             actions: &[],
             reads: &[],
         }
@@ -189,6 +213,11 @@ impl Allowlist {
     /// The params check of `method` when it is an allowed action that runs as a job.
     pub fn job(&self, method: &str) -> Option<ActionCheck> {
         find(self.jobs, method)
+    }
+
+    /// The params check of `method` when it is a job truelite runs itself ([`LOCAL_JOBS`]).
+    pub fn local_job(&self, method: &str) -> Option<ActionCheck> {
+        find(self.local_jobs, method)
     }
 
     /// The params check of `method` when it is an allowed action that is a plain call.
@@ -232,6 +261,7 @@ impl Default for Allowlist {
             events: EVENTS,
             param_events: PARAM_EVENTS,
             jobs: JOB_METHODS,
+            local_jobs: LOCAL_JOBS,
             actions: ACTIONS,
             reads: CHECKED_READS,
         }
@@ -460,6 +490,32 @@ mod tests {
             );
         }
         assert!(a.action("app.start").is_none());
+        let sync = a.job("catalog.sync").unwrap();
+        assert_eq!(sync(&serde_json::json!([])), Some(serde_json::json!([])));
+        assert_eq!(sync(&serde_json::json!([{}])), None);
+        assert!(!a.method("catalog.sync"));
+        for near in ["catalog.update", "catalog.sync.", "catalog", "catalog.apps"] {
+            assert!(a.job(near).is_none() && !a.method(near), "{near:?}");
+        }
+        let check = a.local_job("truelite.check_app_images").unwrap();
+        assert_eq!(check(&serde_json::json!([])), Some(serde_json::json!([])));
+        assert_eq!(check(&serde_json::json!(["x"])), None);
+        assert!(a.job("truelite.check_app_images").is_none());
+        assert!(!a.method("truelite.check_app_images"));
+        // TrueNAS method names are never local jobs.
+        for nas in [
+            "app.query",
+            "app.config",
+            "app.image.query",
+            "app.pull_images",
+        ] {
+            assert!(a.local_job(nas).is_none(), "{nas}");
+        }
+        assert!(
+            Allowlist::new(&[], &[])
+                .local_job("truelite.check_app_images")
+                .is_none()
+        );
         assert!(
             Allowlist::new(&[], &[])
                 .action("pool.snapshot.create")
@@ -472,6 +528,7 @@ mod tests {
         // A name is a job or a plain action, never both.
         let mut actions: Vec<&str> = JOB_METHODS.iter().map(|(n, _)| *n).collect();
         actions.extend(ACTIONS.iter().map(|(n, _)| *n));
+        actions.extend(LOCAL_JOBS.iter().map(|(n, _)| *n));
         for list in [METHODS, EVENTS, &actions] {
             let mut sorted = list.to_vec();
             sorted.sort_unstable();
