@@ -108,7 +108,8 @@ export function withImageUpdate(app: App, found: ReadonlySet<string>): App {
  */
 export function deployingId(event: EventData): string | null {
 	if (event.kind !== 'added' && event.kind !== 'changed') return null;
-	return isStr(event.id) && event.fields?.state === 'DEPLOYING' ? event.id : null;
+	const state = event.fields?.state;
+	return isStr(event.id) && isStr(state) && state.toUpperCase() === 'DEPLOYING' ? event.id : null;
 }
 
 /** The app list after an `app.query` event, or `null` when it should be queried again. */

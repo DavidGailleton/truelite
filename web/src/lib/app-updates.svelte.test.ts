@@ -21,7 +21,7 @@ vi.mock('./nas.svelte', async (actual) => ({
 const { batch, findSelfApp, search, searchUpdates, stopBatch, updateAll } =
 	await import('./app-updates.svelte');
 const { session } = await import('./session.svelte');
-const { apps, loadApps } = await import('./apps.svelte');
+const { apps, forgetImageUpdate, loadApps } = await import('./apps.svelte');
 const { closeNas, connection } = await import('./nas.svelte');
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -100,7 +100,7 @@ describe('search updates', () => {
 		expect(pending).toEqual([]);
 	});
 
-	it("clears the previous search's finds when the next check fails", async () => {
+	it("keeps the previous search's finds when the next check fails", async () => {
 		await loadList([raw('web', { custom_app: true })]);
 		let done = searchUpdates(false);
 		take('truelite.check_app_images').resolve({
@@ -118,7 +118,28 @@ describe('search updates', () => {
 		take('app.query').resolve([raw('web', { custom_app: true })]);
 		await settle();
 		expect(search.results).toBeNull();
-		expect(apps.list?.[0].update).toBeNull();
+		expect(search.error).not.toBeNull();
+		expect(apps.list?.[0].update).toBe('images');
+	});
+
+	it('does not mark again an app updated while the search ran', async () => {
+		await loadList([raw('web', { custom_app: true }), raw('api', { custom_app: true })]);
+		const done = searchUpdates(false);
+		// The row's own Update ends during the search: web now runs its newest images.
+		forgetImageUpdate('web');
+		const found = (app: string) => ({
+			app,
+			update: true,
+			images: [{ service: 'a', image: 'x:1', status: 'update' }]
+		});
+		take('truelite.check_app_images').resolve({ apps: [found('web'), found('api')] });
+		await done;
+		take('app.query').resolve([raw('web', { custom_app: true }), raw('api', { custom_app: true })]);
+		await settle();
+		expect(apps.list?.map((a) => [a.id, a.update])).toEqual([
+			['web', null],
+			['api', 'images']
+		]);
 	});
 
 	it('reads a refused catalog sync as a missing role', async () => {

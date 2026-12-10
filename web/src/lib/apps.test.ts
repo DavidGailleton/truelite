@@ -96,6 +96,9 @@ describe('deployingId', () => {
 			deployingId({ kind: 'changed', id: 'web', fields: raw({ state: 'RUNNING' }) })
 		).toBeNull();
 		expect(deployingId({ kind: 'changed', id: 1, fields })).toBeNull();
+		// Read in any case, as parseApp reads states.
+		const mixed = raw({ id: 'web', name: 'web', state: 'Deploying' });
+		expect(deployingId({ kind: 'changed', id: 'web', fields: mixed })).toBe('web');
 	});
 });
 

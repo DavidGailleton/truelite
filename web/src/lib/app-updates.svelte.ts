@@ -16,7 +16,13 @@ import {
 } from './app-updates';
 import type { App } from './apps';
 import { APP_QUERY } from './apps';
-import { apps, refreshApps, setImageUpdates } from './apps.svelte';
+import {
+	apps,
+	beginImageSearch,
+	endImageSearch,
+	refreshApps,
+	setImageUpdates
+} from './apps.svelte';
 import { connection, nas, onNasClose } from './nas.svelte';
 import { session } from './session.svelte';
 import { actionCode, failure, type JobProgress } from './ws';
@@ -97,6 +103,7 @@ export async function searchUpdates(canSyncCatalog: boolean): Promise<void> {
 		error: null,
 		catalog: null
 	});
+	beginImageSearch();
 	const check = nas().call(CHECK_IMAGES, [], {
 		timeout: null,
 		onProgress: (progress) => {
@@ -109,8 +116,10 @@ export async function searchUpdates(canSyncCatalog: boolean): Promise<void> {
 	const [checked, synced] = await Promise.allSettled([check, sync]);
 	if (mine !== generation) return;
 	const results = checked.status === 'fulfilled' ? parseCheck(checked.value) : null;
-	// A failed check clears the previous one's finds too: the list shows what this search knows.
-	setImageUpdates(results ? appsWithUpdates(results) : []);
+	// A failed check (another tab's search running, a timeout) keeps the earlier finds: they
+	// stay true until the app is updated or redeployed, which drops them.
+	if (results) setImageUpdates(appsWithUpdates(results));
+	else endImageSearch();
 	if (results) {
 		search.results = results;
 	} else if (checked.status === 'fulfilled') {

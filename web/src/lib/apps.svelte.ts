@@ -43,15 +43,42 @@ export function imageOverlay(app: App): App {
 	return withImageUpdate(app, found);
 }
 
-/** Search updates found newer images for these custom apps (replaces the last search's). */
+/**
+ * Apps whose finds were dropped while a search runs (updated, or redeployed): the search's
+ * answer was worked out before, so it can't mark them again. `null` while no search runs.
+ */
+let droppedDuringSearch: Set<string> | null = null;
+
+/** Drops the newer images found for app `id`: it now runs the images it just pulled. */
+function drop(id: string): void {
+	found.delete(id);
+	droppedDuringSearch?.add(id);
+}
+
+/** A search for updates starts: remember the finds dropped until its answer. */
+export function beginImageSearch(): void {
+	droppedDuringSearch = new Set();
+}
+
+/**
+ * Search updates found newer images for these custom apps: they replace the last search's,
+ * except for the apps updated or redeployed since the search began.
+ */
 export function setImageUpdates(ids: Iterable<string>): void {
+	const dropped = droppedDuringSearch;
+	droppedDuringSearch = null;
 	found.clear();
-	for (const id of ids) found.add(id);
+	for (const id of ids) if (!dropped?.has(id)) found.add(id);
+}
+
+/** The search gave no answer: the earlier finds stay. */
+export function endImageSearch(): void {
+	droppedDuringSearch = null;
 }
 
 /** App `id` was updated: its newer images are the ones it runs now. */
 export function forgetImageUpdate(id: string): void {
-	found.delete(id);
+	drop(id);
 }
 
 let request = 0;
@@ -68,6 +95,7 @@ onNasClose(() => {
 	store.list = null;
 	store.error = null;
 	found.clear();
+	droppedDuringSearch = null;
 });
 
 /**
@@ -106,7 +134,7 @@ function onAppMessage(message: TopicMessage): void {
 		// newer images found before no longer apply. A start or restart also drops them; Search
 		// updates finds them again.
 		const deploying = deployingId(message.data);
-		if (deploying !== null) found.delete(deploying);
+		if (deploying !== null) drop(deploying);
 		// After a failed reload the list may lack events: read it again rather than patch it.
 		const next = !store.error && store.list && applyAppEvent(store.list, message.data);
 		if (next) store.list = next;
