@@ -53,11 +53,16 @@ impl Endpoint {
         })
     }
 
+    /// Opens a socket for a session (first login and every reconnect), with job calls answered
+    /// when the job ends ([`super::jobs::answer_at_job_end`]).
     pub(super) async fn connect(
         &self,
         opts: &SessionOptions,
     ) -> Result<(Client, mpsc::Receiver<Notification>), Error> {
-        Client::connect(&self.url, self.tls.clone(), opts.client.clone()).await
+        let (client, notifs) =
+            Client::connect(&self.url, self.tls.clone(), opts.client.clone()).await?;
+        super::jobs::answer_at_job_end(&client).await?;
+        Ok((client, notifs))
     }
 
     /// Whether the NAS answers: opens a socket (TCP, pinned TLS, WebSocket upgrade) within
@@ -747,7 +752,7 @@ fn backoff(opts: &SessionOptions, attempt: u32) -> Duration {
 mod tests {
     use super::super::auth::{LoginStep, login};
     use super::super::events::{Event, Update, UpdateKind};
-    use super::super::mock::{Mock, Nas, fake_nas, within};
+    use super::super::mock::{Mock, Nas, Reply, fake_nas, within};
     use super::*;
     use std::sync::Mutex;
 
@@ -810,6 +815,26 @@ mod tests {
             .collect()
     }
 
+    /// A NAS that won't answer jobs at their end is refused: every job would look done at once.
+    #[tokio::test]
+    async fn a_nas_that_keeps_legacy_jobs_is_refused() {
+        let (_mock, nas, ep) = start().await;
+        nas.lock().unwrap().refuse_options = true;
+        let err = within(login(&ep, opts(), "admin", Secret::new("secret")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Rpc(_)), "{err:?}");
+
+        let mock = Mock::start(|method, _| match method {
+            "core.set_options" => Reply::Result(json!({"legacy_jobs": true})),
+            _ => Reply::Ignore,
+        })
+        .await;
+        let ep = Endpoint::new(mock.url.clone(), None).unwrap();
+        let err = within(ep.connect(&opts())).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    }
+
     #[tokio::test]
     async fn password_login_then_token() {
         let (mock, _nas, ep) = start().await;
@@ -820,7 +845,12 @@ mod tests {
         assert_eq!(within(s.call("fast", json!([]))).await.unwrap(), "fast");
         assert_eq!(
             methods_on(&mock, 1),
-            ["auth.login_ex", "auth.generate_token", "fast"]
+            [
+                "core.set_options",
+                "auth.login_ex",
+                "auth.generate_token",
+                "fast"
+            ]
         );
         assert!(matches!(*s.link().borrow(), Link::Up(_)));
     }
@@ -862,6 +892,7 @@ mod tests {
         assert_eq!(
             methods_on(&mock, 1),
             [
+                "core.set_options",
                 "auth.login_ex",
                 "auth.login_ex_continue",
                 "auth.login_ex_continue",
@@ -883,9 +914,12 @@ mod tests {
             .into_iter()
             .filter(|r| r.conn == 2)
             .collect();
-        assert_eq!(second[0].method, "auth.login_ex");
-        assert_eq!(second[0].params[0]["mechanism"], "TOKEN_PLAIN");
-        assert_eq!(second[0].params[0]["token"], "tok-1");
+        // Jobs are answered at their end on the new connection too, before the login.
+        assert_eq!(second[0].method, "core.set_options");
+        assert_eq!(second[0].params, json!([{"legacy_jobs": false}]));
+        assert_eq!(second[1].method, "auth.login_ex");
+        assert_eq!(second[1].params[0]["mechanism"], "TOKEN_PLAIN");
+        assert_eq!(second[1].params[0]["token"], "tok-1");
         assert!(
             mock.requests()
                 .iter()
@@ -967,7 +1001,11 @@ mod tests {
         })
         .await;
         reconnected(&s, async { mock.kill() }).await;
-        let login = mock.requests().into_iter().find(|r| r.conn == 2).unwrap();
+        let login = mock
+            .requests()
+            .into_iter()
+            .find(|r| r.conn == 2 && r.method == "auth.login_ex")
+            .unwrap();
         let used = login.params[0]["token"].as_str().unwrap().to_owned();
         let n: usize = used.trim_start_matches("tok-").parse().unwrap();
         assert!(n >= 3, "used {used}, an old token");
@@ -1282,6 +1320,20 @@ mod tests {
         let mut sub = within(pending).await.unwrap().unwrap();
         mock.push(event("alert.list", 1));
         assert_eq!(update(next(&mut sub).await).id, Some(json!(1)));
+    }
+
+    /// Against a real NAS, without logging in: it confirms job replies at the job's end
+    /// (`core.set_options`). `TRUELITE_NAS_URL` and `TRUELITE_NAS_FINGERPRINT`;
+    /// `cargo test nas_job_replies_smoke -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs a real NAS"]
+    async fn nas_job_replies_smoke() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+        let pin: Fingerprint = var("TRUELITE_NAS_FINGERPRINT").parse().unwrap();
+        let ep = Endpoint::new(var("TRUELITE_NAS_URL"), Some(pin)).unwrap();
+        within(ep.connect(&SessionOptions::default()))
+            .await
+            .expect("the NAS answers jobs at their end");
     }
 
     /// Against a real NAS: subscribe to `reporting.realtime` and wait for one event. Receiving

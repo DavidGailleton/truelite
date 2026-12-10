@@ -353,6 +353,11 @@ pub struct Nas {
     pub tokens: Vec<String>,
     pub reject_tokens: bool,
     pub subscriptions: usize,
+    /// Connections that asked for job replies at the job's end (`legacy_jobs: false`). The
+    /// others get TrueNAS's default: the job id at once.
+    pub jobs_answered_at_end: HashSet<usize>,
+    /// Refuse `core.set_options` (an older or odd NAS).
+    pub refuse_options: bool,
 }
 
 fn user_info(name: &str) -> Value {
@@ -421,8 +426,21 @@ pub fn fake_nas() -> (
                     Reply::Result(json!({"response_type": "OTP_REQUIRED", "username": "otp"}))
                 }
             }
-            // Needs no login, as on TrueNAS.
+            // Need no login, as on TrueNAS.
             "system.boot_id" => Reply::Result(json!(BOOT_ID)),
+            "core.set_options" if nas.refuse_options => {
+                Reply::Error(json!({"code": -32601, "message": "Method not found"}))
+            }
+            "core.set_options" => {
+                let legacy = p["legacy_jobs"] != false;
+                if legacy {
+                    nas.jobs_answered_at_end.remove(&conn);
+                } else {
+                    nas.jobs_answered_at_end.insert(conn);
+                }
+                Reply::Result(json!({"legacy_jobs": legacy, "private_methods": false,
+                    "py_exceptions": false}))
+            }
             _ if !nas.authed.contains(&conn) => not_authenticated(),
             "auth.generate_token" => {
                 let t = format!("tok-{}", nas.tokens.len() + 1);
@@ -534,13 +552,19 @@ pub fn fake_nas() -> (
                         app = p.as_str().unwrap_or_default()
                     )
                 };
-                Reply::Seq(vec![
-                    Reply::Raw(vec![job(52, "999999", 10), job(53, "{id}", 50)]),
-                    Reply::Delay(
-                        Duration::from_millis(100),
-                        Box::new(Reply::Result(Value::Null)),
-                    ),
-                ])
+                let events = Reply::Raw(vec![job(52, "999999", 10), job(53, "{id}", 50)]);
+                if nas.jobs_answered_at_end.contains(&conn) {
+                    Reply::Seq(vec![
+                        events,
+                        Reply::Delay(
+                            Duration::from_millis(100),
+                            Box::new(Reply::Result(Value::Null)),
+                        ),
+                    ])
+                } else {
+                    // TrueNAS's default ("legacy jobs"): the job id at once, before its events.
+                    Reply::Seq(vec![Reply::Result(json!(53)), events])
+                }
             }
             "app.upgrade_summary" => Reply::Result(json!({"latest_version": "1.3.2",
                 "latest_human_version": "10.11.2_1.3.2", "upgrade_version": "1.3.2",

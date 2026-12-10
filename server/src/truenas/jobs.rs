@@ -1,13 +1,19 @@
-//! Job methods (`app.start`, `app.stop`, …): the call is answered only when the job ends, and
-//! meanwhile `core.get_jobs` events report it. A job's first event (`added`, or `changed` when
-//! the call joined a job already queued) lists the call's JSON-RPC id in `message_ids`; later
-//! ones carry only the job `id` and what changed (`progress`, `state`).
+//! Job methods (`app.start`, `app.stop`, …): the call is answered when the job ends, with its
+//! result or its error, and meanwhile `core.get_jobs` events report it. A job's first event
+//! (`added`, or `changed` when the call joined a job already queued) lists the call's JSON-RPC id
+//! in `message_ids`; later ones carry only the job `id` and what changed (`progress`, `state`).
+//!
+//! That reply at the job's end must be asked for on every connection ([`answer_at_job_end`]):
+//! by default ("legacy jobs") TrueNAS answers a job call at once with the job id, before the job
+//! has even started. Without it every job looked done at once and its failure was never seen;
+//! Update all then ran all its upgrades in parallel and left apps stopped (TS-25.10.8;
+//! TrueNAS's own `truenas_api_client` sets the option on open).
 //!
 //! [`run`] follows one call's job and hands its progress to the caller. The `core.get_jobs`
 //! stream itself (every job on the NAS) never leaves this module.
 //!
-//! Guide: <https://api.truenas.com/v25.10/jobs.html>; event:
-//! <https://api.truenas.com/v25.10/api_events_core.get_jobs.html> (no role).
+//! Guide: <https://api.truenas.com/v25.10/jobs.html> (describes the reply at the job's end
+//! only); event: <https://api.truenas.com/v25.10/api_events_core.get_jobs.html> (no role).
 
 use std::time::Duration;
 
@@ -15,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::client::Client;
 use super::error::Error;
 use super::events::{Event, Subscription, TopicOptions};
 use super::session::Session;
@@ -31,6 +38,26 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// Longest progress description forwarded, in characters.
 const DESCRIPTION_MAX: usize = 200;
+
+/// Asks the NAS, on a new connection, to answer job calls when the job ends
+/// (`core.set_options {"legacy_jobs": false}`; no login or role needed). Call it before any job.
+///
+/// # Errors
+///
+/// The call's errors, and [`Error::Protocol`] when the NAS doesn't confirm the option: jobs
+/// would then look done as soon as they start.
+pub(super) async fn answer_at_job_end(client: &Client) -> Result<(), Error> {
+    let options = client
+        .call("core.set_options", json!([{"legacy_jobs": false}]))
+        .await?;
+    if options.get("legacy_jobs") == Some(&Value::Bool(false)) {
+        Ok(())
+    } else {
+        Err(Error::Protocol(
+            "the NAS would answer jobs before they end (legacy_jobs)".into(),
+        ))
+    }
+}
 
 /// How far a job has got, as the browser sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -213,6 +240,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::truenas::mock::{logged_in, within};
+    use crate::truenas::session::SessionOptions;
+
+    /// A job's reply comes when it ends only because the session asks for it on connect: on a
+    /// connection left in TrueNAS's default mode, the job id comes back at once, before any
+    /// progress, and the job looks done (Update all then ran every upgrade at the same time).
+    #[tokio::test]
+    async fn a_job_is_answered_when_it_ends_not_when_it_starts() {
+        let (_mock, _nas, session) = logged_in(SessionOptions::default()).await;
+        let mut seen = Vec::new();
+        let reply = within(run(&session, "app.start", json!(["web"]), |p| seen.push(p)))
+            .await
+            .unwrap();
+        assert_eq!(reply, Value::Null);
+        assert_eq!(seen, [progress(Some(50), "Working on web").unwrap()]);
+
+        session
+            .call("core.set_options", json!([{"legacy_jobs": true}]))
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        let reply = within(run(&session, "app.start", json!(["web"]), |p| seen.push(p)))
+            .await
+            .unwrap();
+        assert_eq!(reply, json!(53), "the job id, not its result");
+        assert!(seen.is_empty(), "{seen:?}");
+    }
 
     /// An event about `fields`, with its id where TrueNAS puts it.
     fn track(t: &mut Tracker, fields: Value) -> Option<JobProgress> {

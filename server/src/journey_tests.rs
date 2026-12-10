@@ -198,8 +198,9 @@ async fn log_in_reconnect_and_log_out() {
 
     // The new NAS connection logged in with a token, never the password, and resubscribed.
     let second = j.calls_on(2);
-    assert_eq!(second[0].0, "auth.login_ex");
-    assert_eq!(second[0].1["mechanism"], "TOKEN_PLAIN");
+    assert_eq!(second[0].0, "core.set_options");
+    assert_eq!(second[1].0, "auth.login_ex");
+    assert_eq!(second[1].1["mechanism"], "TOKEN_PLAIN");
     assert!(
         second
             .iter()

@@ -94,7 +94,9 @@ reply:
   show the latest one.
 - There is no timeout: a job may take minutes (pulling images). The reply comes when the job
   ends: `result`, or `error` with code `nas` when the job failed or the role is missing
-  (`errname` `EACCES`).
+  (`errname` `EACCES`). TrueNAS answers this way only because the server sends
+  `core.set_options {"legacy_jobs": false}` on every NAS connection; by default it answers a job
+  call at once with the job id. A NAS that refuses the option is not used.
 - The job goes on on the NAS when the page or the socket closes, and after `reconnecting`: its
   outcome then shows in the `app.query` events.
 
