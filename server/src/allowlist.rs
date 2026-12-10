@@ -151,11 +151,15 @@ const ACTIONS: &[(&str, ActionCheck)] = &[
     ),
 ];
 
-/// Jobs truelite runs itself, never forwarded to the NAS as such: each makes its own allowlisted
-/// reads as the logged-in user. Sent and followed like [`JOB_METHODS`] (progress, then reply).
+/// Jobs truelite runs itself, never forwarded to the NAS as such. Each makes its own reads as
+/// the logged-in user, **outside this allowlist on purpose**: they are fixed by the job, and
+/// their answers stay on the server (only the job's own result reaches the browser). Each entry
+/// names them. Sent and followed like [`JOB_METHODS`] (progress, then reply).
 const LOCAL_JOBS: &[(&str, ActionCheck)] = &[
     // Apps page: Search updates asks the registries whether custom apps' images have newer
-    // builds (`truenas::app_images`; APPS_READ reads). Params `[]`.
+    // builds (`truenas::app_images`). Params `[]`. Reads (APPS_READ): `app.query` (custom app
+    // names), `app.config` (each compose file, which may hold secrets: never allowlisted for
+    // the browser) and `app.image.query` (local digests).
     (
         crate::truenas::app_images::CHECK_METHOD,
         crate::truenas::app_images::check_param,
